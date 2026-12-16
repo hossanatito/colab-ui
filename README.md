@@ -14,3 +14,20 @@ uv sync            # installs Python 3.12 and all dependencies from uv.lock
 uv run pytest      # unit tests (no Google account or GPU needed)
 uv run ruff check  # lint
 ```
+
+### Headless mode (local API only, no dashboard yet)
+
+```sh
+uv run colab-bridge --headless --backend fake    # simulated GPU, for trying clients
+uv run colab-bridge --headless --backend local   # forwards to an Ollama you already run locally
+```
+
+It prints the endpoint and API key. Point any Ollama or OpenAI client at it, for example:
+
+```sh
+curl http://127.0.0.1:11434/api/chat -H "Authorization: Bearer <key>" \
+     -d '{"model":"qwen3:8b","messages":[{"role":"user","content":"hello"}]}'
+```
+
+When port 11434 is taken (for example by a local Ollama), it serves on 11435 instead and says so.
+Ctrl+C releases the GPU before exiting.

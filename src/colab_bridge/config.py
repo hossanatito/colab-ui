@@ -90,6 +90,8 @@ class Settings(BaseModel):
     stop_on_sleep: bool = True
     auto_start_on_request: bool = True
     wake_cooldown_minutes: int = Field(5, ge=0, le=120)
+    # How long an API request may wait for a GPU it woke (0 = answer 503 at once while it boots).
+    wake_wait_seconds: int = Field(300, ge=0, le=900)
     session_unit_cap: float | None = None  # stop the runtime after this many units in one session
     min_balance_units: float = Field(5.0, ge=0)  # refuse to start below this balance
 

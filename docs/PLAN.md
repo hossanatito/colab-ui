@@ -1,6 +1,6 @@
 # Colab-Ollama Bridge — Implementation Plan
 
-**Status:** Phase 1 done · Phase 0 spike ready to run (`spikes/README.md`) · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
+**Status:** Phase 1 done · Phase 2B (proxy) and 2C (guardians) done · Phase 0 spike ready to run (`spikes/README.md`); 2A waits on its report · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
 **Repo layout:** the app lives at the root of this repository.
 
 ---
@@ -145,6 +145,14 @@ The catalog tags (qwen3.6, gemma4 and others from the PRD) are checked against t
 | **2A Colab backend** | `credentials.py` (keyring storage, refresh); `ColabBackend` over fastcolab; **Auto** provisioning (tries eligible GPUs in a preference order, backs off when a tier is full); `bootstrap.py` + `remote_agent.py` (installs zstd and Ollama, supervises `ollama serve` in a busy cell, sets the env vars, heartbeat listener, dead-man's switch, metrics); `transport.py` (the transport chosen in Phase 0); proxy-token refresh at least 5 min before expiry; persists the runtime ID and recovers **orphans** at startup via `runtimes.list`; reconnects to a runtime that is already running | Phase 0, 1B |
 | **2B Proxy** | Catch-all reverse proxy with unbuffered NDJSON/SSE passthrough; **API key** (`Authorization: Bearer` or `x-api-key`); Host and Origin allowlists; port-conflict detection; in-flight request counter; tok/s and TTFT measurement (from Ollama's native nanosecond durations, or timed at the proxy for `/v1`); **history capture** (§3.4); **wake-on-request** (§3.3); Ollama-shaped 503 responses while offline; `/api/tags` and `/v1/models` served from cache when the GPU is off (0 units) | 1B, 1D |
 | **2C Guardians** | Idle watchdog (inference requests and pulls count as activity; never kills while a request is in flight; 60 s warning event); **budget guard** (a per-session cap in units, and a "don't start below N units" floor); CCU poller (`ccu-info` every 60 s, with an estimated fallback); heartbeat sender (every 60 s, carries the metrics request, plus the downscoped token if S7-ii wins); telemetry poller | 1B |
+
+Built so far (2B + 2C), and where they differ from the table above:
+- **Heartbeat every 15 s, not 60 s.** The same call reads VRAM for the header bar. The dead-man's switch still allows 10 minutes.
+- **`wake_wait_seconds` (default 300).** This setting is how long an API request waits for a GPU it woke. At 0 the request gets a 503 with `Retry-After` and the GPU still starts.
+- **Keep-alive bytes only for OpenAI SSE streams** (`: waking the GPU` comments). Ollama's NDJSON clients fail on blank lines, so native and non-streaming requests are held open silently instead.
+- **Offline answers** cover `/api/tags`, `/v1/models`, `/api/version`, `/api/ps` and `/api/show` (cached per model). If nothing is cached yet, the default model is listed.
+- **A crashed run's runtime is released at start-up.** Other runtimes on the account, such as a notebook open in the browser, are only reported, never deleted.
+- **Headless mode:** `uv run colab-bridge --headless [--backend local|fake] [--start]`. Verified with `ollama-python`, the `openai` SDK and `curl`, all streaming through the proxy with the API key.
 
 Integration checkpoint at the end of Phase 2: run everything headless against `LocalOllamaBackend`. `curl`, the `openai` SDK and the `ollama` Python library all stream through `:11434` with the API key.
 

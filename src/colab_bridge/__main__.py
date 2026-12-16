@@ -1,7 +1,7 @@
 """Entry point: ``uv run colab-bridge`` (or ``python -m colab_bridge``).
 
-Phase 1 only exposes diagnostics; the servers, tray and UI are wired up in
-Phases 2-4.
+``--headless`` runs the local API and the protections without the dashboard
+(the dashboard and tray arrive in Phases 3-4).
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import argparse
 import sys
 
 from . import __version__
-from .config import Settings, data_dir
+from .config import BackendKind, Settings, data_dir
 
 
 def _print_catalog() -> None:
@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--where", action="store_true", help="print the data directory and exit")
     parser.add_argument("--catalog", action="store_true", help="print the GPU/model catalog summary and exit")
+    parser.add_argument("--headless", action="store_true",
+                        help="run the local API and protections without the dashboard")
+    parser.add_argument("--backend", choices=[b.value for b in BackendKind],
+                        help="override the backend for this run (colab, local, fake)")
+    parser.add_argument("--start", action="store_true", help="with --headless: start the GPU right away")
     args = parser.parse_args(argv)
 
     if args.where:
@@ -38,8 +43,16 @@ def main(argv: list[str] | None = None) -> int:
         _print_catalog()
         return 0
     settings = Settings.load()
+    if args.backend:
+        settings.backend = BackendKind(args.backend)
+    if args.headless:
+        from .headless import main as headless_main
+        from .logging_setup import setup_logging
+
+        setup_logging()
+        return headless_main(settings, start_gpu=args.start)
     print(f"Colab-Ollama Bridge {__version__}: backend={settings.backend}, data in {data_dir()}")
-    print("The dashboard and proxy arrive in Phase 2-3. Try --catalog.")
+    print("The dashboard arrives in Phase 3. For now: --headless (local API), --catalog, --where.")
     return 0
 
 

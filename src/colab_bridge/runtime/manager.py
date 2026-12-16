@@ -253,6 +253,10 @@ class RuntimeManager:
         if record and record.get("runtime_id") in runtime_ids:
             self._clear_persisted()
 
+    def forget_persisted(self) -> None:
+        if self.handle is None:
+            self._clear_persisted()
+
     def _persist(self) -> None:
         assert self.handle is not None
         data = {"runtime_id": self.handle.runtime_id, "accelerator": self.handle.accelerator,

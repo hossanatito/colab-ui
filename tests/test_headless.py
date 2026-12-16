@@ -1,0 +1,30 @@
+from colab_bridge.backends.fake import FakeBackend
+from colab_bridge.headless import release_crashed_runtime
+
+
+async def test_runtime_left_by_a_crash_is_released_others_left_alone(make_ctrl):
+    backend = FakeBackend(preinstalled_models=("qwen3:8b",))
+    foreign = make_ctrl(backend=backend)  # e.g. a notebook the user has open in the browser
+    await foreign.start_runtime()
+    foreign.runtime.state_file.unlink()  # not recorded on disk by us
+    crashed = make_ctrl(backend=backend)
+    await crashed.start_runtime()
+    ours = crashed.runtime.handle.runtime_id
+
+    crashed.runtime.handle = None  # the old process died without releasing
+    restarted = make_ctrl(backend=backend)
+    assert restarted.runtime.persisted()["runtime_id"] == ours
+    await release_crashed_runtime(restarted)
+    assert await backend.list_runtimes() == [foreign.runtime.handle.runtime_id]
+    assert restarted.runtime.persisted() is None
+
+
+async def test_stale_record_is_forgotten(make_ctrl):
+    backend = FakeBackend(preinstalled_models=("qwen3:8b",))
+    ctrl = make_ctrl(backend=backend)
+    await ctrl.start_runtime()
+    backend.simulate_reclaim(ctrl.runtime.handle)
+    ctrl.runtime.handle = None
+    fresh = make_ctrl(backend=backend)
+    await release_crashed_runtime(fresh)
+    assert fresh.runtime.persisted() is None
