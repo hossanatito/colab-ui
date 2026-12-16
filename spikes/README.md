@@ -122,6 +122,13 @@ Useful options:
   It lists **all** your active Colab runtimes, including any you opened in the
   browser, and asks before deleting them. You can also check the Colab website:
   *Runtime → Manage sessions*.
+- **S2 fails with "403 Forbidden" or "Colab API refused the sign-in".** The script now
+  prints Google's reason and the command that fixes it. Usually the Colab API is off in the
+  project your sign-in bills to:
+  ```powershell
+  Select-String quota_project_id $env:APPDATA\gcloud\application_default_credentials.json
+  gcloud services enable colaboratory.googleapis.com --project <that project id>
+  ```
 - **"No usable Google credentials".** Repeat the `application-default login` step.
 - **"cloud-platform scope is required but not requested".** PowerShell split the
   scope list at its commas. Keep the double quotes around `"--scopes=…"`.

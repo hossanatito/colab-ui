@@ -163,6 +163,43 @@ def downscoped_token(creds: Any) -> str:
     return narrow.token
 
 
+DISCOVERY_URL = "https://colaboratory.googleapis.com/$discovery/rest?version=v1beta"
+API_HINTS = {
+    "SERVICE_DISABLED": "The Colab API is off in project {project}. Run:\n"
+                        "    gcloud services enable colaboratory.googleapis.com --project {project}\n"
+                        "  then wait 2 minutes and run this script again.",
+    "USER_PROJECT_DENIED": "Your account can't bill API calls to project {project}. Check the quota project:\n"
+                           "    gcloud auth application-default set-quota-project <your gc-labs project id>",
+    "CONSUMER_INVALID": "Project {project} doesn't exist or was deleted. Set the right one:\n"
+                        "    gcloud auth application-default set-quota-project <your gc-labs project id>",
+    "ACCESS_TOKEN_SCOPE_INSUFFICIENT": "The sign-in lacks the Colab scope: redo the application-default login step.",
+}
+
+
+async def probe_api(creds: Any, quota_project: str | None) -> dict[str, Any]:
+    """Ask the Colab API directly, with and without the sign-in, and keep Google's own error reason."""
+    import httpx
+
+    out: dict[str, Any] = {"quota_project": quota_project}
+    headers = {"Authorization": f"Bearer {creds.token}"}
+    if quota_project:
+        headers["x-goog-user-project"] = quota_project
+    async with httpx.AsyncClient(timeout=20) as c:
+        out["anonymous_status"] = (await c.get(DISCOVERY_URL)).status_code
+        r = await c.get(DISCOVERY_URL, headers=headers)
+    out["signed_in_status"] = r.status_code
+    if r.status_code >= 400:
+        try:
+            err = r.json().get("error", {})
+        except ValueError:
+            err = {"message": r.text[:500]}
+        details = err.get("details") or []
+        info = next((d for d in details if str(d.get("@type", "")).endswith("ErrorInfo")), {})
+        out.update(error_status=err.get("status"), error_message=err.get("message"),
+                   error_reason=info.get("reason"), error_metadata=info.get("metadata"))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- streaming
 @dataclass
 class StreamStats:
@@ -436,6 +473,14 @@ async def stage_free(report: Report, args: argparse.Namespace) -> tuple[Any, Any
             raise SpikeAbort("Token lacks the colaboratory scope; redo the application-default login step")
         if not quota_project:
             c.detail = "WARNING: no quota project; run 'gcloud auth application-default set-quota-project'"
+        probe = await probe_api(creds, quota_project)
+        c.data["api_probe"] = probe
+        if probe["signed_in_status"] >= 400:
+            reason = probe.get("error_reason") or probe.get("error_status") or str(probe["signed_in_status"])
+            hint = API_HINTS.get(reason, "Send this report back; Google's message is in api_probe.")
+            say(f"  Colab API refused the sign-in: {reason}\n  {probe.get('error_message') or ''}\n  "
+                + hint.format(project=quota_project or "(none set)"))
+            raise SpikeAbort(f"Colab API refused the sign-in: {reason}")
         from fastcolab import Colab
 
         colab = await Colab.connect(creds=creds, drive=False)
