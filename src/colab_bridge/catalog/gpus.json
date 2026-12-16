@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "notes": "vram_mib is what nvidia-smi reports as total (usable) memory. units_per_hour is only a fallback; the app shows the live rate from Colab when it can read it. Rates reported by fastcolab, Dec 2026; Google adjusts them over time.",
+  "bandwidth_efficiency": 0.75,
+  "per_token_overhead_ms": 4.0,
+  "reserve_mib": 600,
+  "accelerators": {
+    "T4":   {"display": "NVIDIA T4",            "variants": [{"gpu_name": "Tesla T4", "vram_mib": 15360, "bandwidth_gbs": 320}],  "units_per_hour": 2.0,  "notes": "Cheapest GPU. Fine for 8B-14B models."},
+    "L4":   {"display": "NVIDIA L4",            "variants": [{"gpu_name": "NVIDIA L4", "vram_mib": 23034, "bandwidth_gbs": 300}], "units_per_hour": 3.0,  "notes": "Default. Best value for models up to ~30B."},
+    "A100": {"display": "NVIDIA A100",          "variants": [{"gpu_name": "NVIDIA A100-SXM4-40GB", "vram_mib": 40960, "bandwidth_gbs": 1555},
+                                                             {"gpu_name": "NVIDIA A100-SXM4-80GB", "vram_mib": 81920, "bandwidth_gbs": 2039}],
+             "units_per_hour": 11.0, "notes": "You can't choose 40 vs 80 GB; the app detects which one you got. Usually beaten by G4 on price and memory."},
+    "G4":   {"display": "NVIDIA RTX PRO 6000 (G4)", "variants": [{"gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition", "vram_mib": 97887, "bandwidth_gbs": 1597}],
+             "units_per_hour": 7.8, "notes": "Most memory on Colab (96 GB) at about half the H100's cost. Recommended for big models."},
+    "H100": {"display": "NVIDIA H100",          "variants": [{"gpu_name": "NVIDIA H100 80GB HBM3", "vram_mib": 81559, "bandwidth_gbs": 3350}],
+             "units_per_hour": 18.0, "notes": "Fastest, most expensive. Worth it only when speed matters more than units."}
+  }
+}
