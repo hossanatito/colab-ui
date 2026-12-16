@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** Phases 1, 2B, 2C, 3 and 4 done · Phase 0 spike ready to run (`spikes/README.md`); 2A (the real Colab backend) waits on its report, and until then the app runs on a simulated GPU · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** Phases 1, 2B, 2C, 3 and 4 done · Phase 0 spike run 1 passed ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md): SSH transport, self-delete dead-man's switch); run 2 checks token streaming through the tunnel, then 2A (the real Colab backend). Until then the app runs on a simulated GPU · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 

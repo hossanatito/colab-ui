@@ -278,9 +278,15 @@ class StreamStats:
     total_s: float = 0.0
     eval_count: int | None = None
     tok_per_s: float | None = None
-    buffered: bool | None = None  # True if (nearly) everything arrived at once = proxy buffering
+    buffered: bool | None = None  # True if the tokens arrived in a burst, not as Ollama produced them
     text_preview: str = ""
     error: str = ""
+    headers_s: float | None = None  # request sent -> response headers (tunnel + model load)
+    span_s: float | None = None  # first token -> last token, as received here
+    thinking_chunks: int = 0  # thinking models (qwen3) put tokens in message.thinking
+    load_s: float | None = None  # Ollama's own timings from the final message
+    prompt_s: float | None = None
+    eval_s: float | None = None
 
 
 def chat_body(model: str, prompt: str, num_predict: int) -> dict[str, Any]:
@@ -300,7 +306,11 @@ async def measure_ndjson(lines: AsyncIterator[str], on_first: Callable[[], Await
         if "error" in msg:
             st.error = str(msg["error"])
             break
-        piece = (msg.get("message") or {}).get("content", "") or msg.get("response", "")
+        m = msg.get("message") or {}
+        thought = m.get("thinking", "")
+        piece = m.get("content", "") or msg.get("response", "") or thought
+        if thought:
+            st.thinking_chunks += 1
         if piece and st.ttft_ms is None:
             st.ttft_ms = round((now - t0) * 1000, 1)
             if on_first is not None:
@@ -312,11 +322,17 @@ async def measure_ndjson(lines: AsyncIterator[str], on_first: Callable[[], Await
             st.eval_count = msg.get("eval_count")
             if msg.get("eval_duration"):
                 st.tok_per_s = round(msg["eval_count"] / (msg["eval_duration"] / 1e9), 1)
+            for key, field_ in (("load_duration", "load_s"), ("prompt_eval_duration", "prompt_s"),
+                                ("eval_duration", "eval_s")):
+                if msg.get(key):
+                    setattr(st, field_, round(msg[key] / 1e9, 2))
             st.ok = True
     st.chunks, st.total_s = len(arrivals), round(time.monotonic() - t0, 2)
     if len(arrivals) >= 5:
         span = arrivals[-1] - arrivals[0]
-        st.buffered = span < 0.05  # everything landed within 50 ms
+        st.span_s = round(span, 2)
+        # Streaming means tokens arrive about as fast as Ollama makes them: compare with its own timing.
+        st.buffered = span < 0.3 * st.eval_s if st.eval_s and st.eval_s > 0.5 else span < 0.05
     st.text_preview = "".join(text)[:120]
     return st
 
@@ -326,11 +342,15 @@ async def stream_via_http(base_url: str, headers: dict[str, str], model: str, pr
     import httpx
 
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=httpx.Timeout(300, connect=30)) as c:
+        t0 = time.monotonic()
         async with c.stream("POST", "/api/chat", json=chat_body(model, prompt, num_predict)) as r:
+            headers_s = round(time.monotonic() - t0, 2)
             if r.status_code != 200:
                 body = (await r.aread()).decode(errors="replace")[:300]
-                return StreamStats(error=f"HTTP {r.status_code}: {body}")
-            return await measure_ndjson(r.aiter_lines(), on_first)
+                return StreamStats(error=f"HTTP {r.status_code}: {body}", headers_s=headers_s)
+            st = await measure_ndjson(r.aiter_lines(), on_first)
+            st.headers_s = headers_s
+            return st
 
 
 # ---------------------------------------------------------------------------------------------- remote code
@@ -727,12 +747,25 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
             t0 = time.monotonic()
             port = await ssh.open()
             c.data["connect_s"] = round(time.monotonic() - t0, 2)
+            import httpx
+
+            async with httpx.AsyncClient(timeout=120) as hc:  # tunnel alone, before any model work
+                t1 = time.monotonic()
+                r = await hc.get(f"http://127.0.0.1:{port}/api/version")
+                c.data["first_request_s"] = round(time.monotonic() - t1, 2)
+                t1 = time.monotonic()
+                await hc.get(f"http://127.0.0.1:{port}/api/version")
+                c.data["second_request_s"] = round(time.monotonic() - t1, 2)
             st = await stream_via_http(f"http://127.0.0.1:{port}", {}, model, prompt, n)
             c.data["stream"] = asdict(st)
+            warm = await stream_via_http(f"http://127.0.0.1:{port}", {}, model, prompt, n)
+            c.data["stream_warm"] = asdict(warm)
             if not st.ok:
                 c.status, c.detail = "fail", st.error
             else:
-                c.detail = f"connect {c.data['connect_s']}s, TTFT {st.ttft_ms} ms, {st.chunks} chunks"
+                c.detail = (f"connect {c.data['connect_s']}s, first request {c.data['first_request_s']}s; "
+                            f"cold: headers {st.headers_s}s load {st.load_s}s buffered={st.buffered}; "
+                            f"warm: TTFT {warm.ttft_ms} ms, {warm.chunks} chunks, buffered={warm.buffered}")
                 working.append("B")
 
         # --- C: relay through the kernel
@@ -760,7 +793,8 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
             if not st.ok:
                 c.status, c.detail = "fail", st.error or "no complete reply"
             else:
-                c.detail = f"TTFT {st.ttft_ms} ms, {st.chunks} chunks, buffered={st.buffered}"
+                c.detail = (f"TTFT {st.ttft_ms} ms, {st.chunks} chunks over {st.span_s}s "
+                            f"(Ollama {st.eval_s}s), buffered={st.buffered}")
                 working.append("C")
 
         # --- S6: refresh the proxy token while a reply streams
