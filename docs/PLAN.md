@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance: a dashboard redesign and a thinking-level choice (§6), merged in PR #2; still to be checked on real Colab · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -179,6 +179,7 @@ Built (Phase 3), and where it differs from the table above:
 - **Open WebUI in Docker:** the proxy accepts the Host `host.docker.internal`. This fixed name isn't a DNS-rebinding risk. There's a field for allowed browser origins.
 - **No phoning home:** Gradio analytics and Hugging Face telemetry are off, and fonts are local, so the dashboard makes no outside requests.
 - **Not built:** the "keep-alive" toggle. The heartbeat always runs, because the dead-man's switch depends on it.
+- **Since replaced:** the sidebar and tab bar gave way to a left rail with a page menu, and the local API details moved to API & Logs (§6).
 
 ### Phase 4 — Windows integration and polish · *parallel*
 
@@ -206,7 +207,7 @@ Built (Phase 4), and where it differs from the table above:
   Windows runs the launcher, the shortcut script and real window-message tests.
 - **Browser opens after health checks** of both servers. A second launch opens the running dashboard.
 - **Broken install:** if the Colab backend can't be imported (a missing dependency), the app falls
-  back to the simulated GPU with an orange "simulated GPU" chip in the header and logs why, rather
+  back to the simulated GPU with an orange "simulated GPU" chip in the top bar and logs why, rather
   than crash at launch, invisibly under `pythonw`.
 
 ---
@@ -281,7 +282,7 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 - **What wakes the GPU:** only inference paths (`/api/chat`, `/api/generate`, `/api/embed`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`). Model listing is served from cache at 0 units.
 - **What blocks it:** the budget guard (session cap, balance floor). It also does not re-wake within 5 min after an idle kill, unless the request comes from the UI.
 - **While it boots (~2–4 min):** the request is held with keep-alive bytes if the client allows it, otherwise it gets a 503 with `Retry-After`. A toast and a tray notification say "GPU starting because <client> sent a request".
-- **Turning it off:** one toggle in the sidebar and in the tray.
+- **Turning it off:** one toggle on the Setup page (GPU protections) and in the tray.
 
 ### 3.4 Saving external traffic (D7)
 - **Chat requests** (`/api/chat`, `/v1/chat/completions`) are saved. The client resends the whole history each turn, so a request is matched to an existing thread when its message prefix matches. That way one VS Code conversation becomes one thread, not N.
@@ -298,7 +299,7 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 
 ## 4. How the build will be executed
 - Each Phase 1–4 track is a self-contained unit against the `AppController` and `Backend` contracts defined in 1B. Tracks inside a phase can be built in parallel and merged at the phase checkpoint.
-- All work goes on branch `ccr-5a4f3c4f-vxgl6r`, with one commit per track and CI on `windows-latest`.
+- Phases 0–5 were built on branch `ccr-5a4f3c4f-vxgl6r`, one commit per track, and merged into `main` in PR #1. Later work goes on its own branch and a pull request into `main`; CI runs on `windows-latest` and `ubuntu-latest`.
 - Only Phases 0 and 5 spend compute units. Everything else runs against `FakeBackend` or `LocalOllamaBackend`.
 
 ## 5. Risks still open
@@ -311,3 +312,43 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 | GPU tier full at peak times | Auto mode with retry and backoff; the UI shows `Queued/Retrying` |
 | Colab's 24 h cap or capacity reclaim | Detect `Reclaimed`, notify, and offer one-click re-provision of the same model |
 | Model tags go stale | Catalog JSON plus a registry check before pull |
+
+---
+
+## 6. After acceptance (December 2026)
+
+Merged in PR #2, after Phase 5. Built and tested against `FakeBackend` (215 tests, plus browser checks at
+1440, 1024 and 390 px in light and dark); not yet run on real Colab.
+
+**Dashboard layout** (replaces the 3A shell):
+- **Left rail:** logo, **New chat**, a page menu (Chat, GPUs & Models, API & Logs, Setup) that drives the
+  hidden Gradio tabs, and a **Colab GPU** card with the GPU picker and Start / Stop & release. It stays in
+  view while the page scrolls.
+- **Top bar:** GPU state and figures (GPU, VRAM, speed, session, units used, balance). The local API
+  address is no longer shown there.
+- **Chat:** the conversation, and a composer with the model and thinking chips above the message box;
+  **Download model** appears there once the GPU is ready. A right rail lists the chats (with search,
+  export, delete), holds **Parameters** (system prompt, temperature, context length) and shows how much of
+  the context window the chat fills, from the last reply's token counts.
+- **API & Logs** is the only page with the local API: addresses, API key (show, new key), **Access**
+  (require the key, allowed browser origins), client snippets, the request log and the app log.
+- **Setup** also holds the GPU protections (auto-start, stop on sleep, idle timeout, unit cap, balance floor).
+- **Look:** warm stone ground, soft shadowed panels instead of hard borders, one copper accent, Figtree;
+  dark mode follows the system.
+- **Fix:** the chat list was built once at server start; it now refreshes on page load and on returning to Chat.
+
+**App icon:** a copper G on a warm ink tile, drawn in Pillow (`win/tray.py`) for the tray (with its status
+dot), the shortcut `.ico` and the favicon, and as matching SVG in the dashboard.
+
+**Thinking level** (replaces the "Show thinking" switch), next to the model:
+- **GPT-OSS:** Low / Medium / High, sent as `think: "low" | "medium" | "high"` (it can't turn thinking off).
+- **Other thinking models** (Qwen3, Qwen 3.5/3.6, DeepSeek-R1): On / Off, sent as `think: true | false`.
+- **Models without thinking:** the choice is hidden and `think` is left out.
+- Capabilities come from the catalog's `capabilities`; for other tags, from `/api/show` on the running GPU,
+  else On / Off. A model that refuses `think` is retried without it, as before.
+
+**Still to check on real Colab** (a few units on an L4):
+1. GPT-OSS 20B answers on Low and on High, and thinks longer on High.
+2. Qwen3 8B or DeepSeek-R1 32B with Thinking off answers with no thinking block.
+3. Devstral or Gemma 4: the thinking choice is hidden and chat works.
+4. The new tray icon reads on the taskbar; `install_shortcut.ps1` gives the shortcuts the new icon.
