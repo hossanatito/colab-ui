@@ -51,7 +51,7 @@ gcloud services enable colaboratory.googleapis.com
 Give applications on this PC a Colab sign-in. A browser window opens; approve it.
 
 ```powershell
-gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/colaboratory
+gcloud auth application-default login "--scopes=openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/colaboratory"
 gcloud auth application-default set-quota-project $proj
 ```
 
@@ -123,6 +123,8 @@ Useful options:
   browser, and asks before deleting them. You can also check the Colab website:
   *Runtime → Manage sessions*.
 - **"No usable Google credentials".** Repeat the `application-default login` step.
+- **"cloud-platform scope is required but not requested".** PowerShell split the
+  scope list at its commas. Keep the double quotes around `"--scopes=…"`.
 - **"Token lacks the colaboratory scope".** The `--scopes=` part of the login
   command was cut off. Paste it again as one line.
 - **S2 says the tier is FREE.** The signed-in account isn't the one with Google AI

@@ -177,6 +177,7 @@ async def test_wizard_steps_and_redacted_output():
     assert [s.key for s in wiz.steps("p", create_project=False)] == ["login", "enable", "adc", "quota"]
     adc = next(s for s in steps if s.key == "adc")
     assert "colaboratory" in adc.command_line() and adc.opens_browser
+    assert '"--scopes=openid,' in adc.command_line()  # quoted: PowerShell splits bare commas
     out = [line async for line in wiz.run(steps[0])]
     assert out[-1] == "[ok]" and "SECRET" not in " ".join(out)
     out = [line async for line in wiz.run(steps[1])]

@@ -89,7 +89,8 @@ class Step:
     program: str = "gcloud"
 
     def command_line(self) -> str:
-        return " ".join([self.program, *(f'"{a}"' if " " in a else a for a in self.args)])
+        # Quote spaces, and commas too: PowerShell splits an unquoted a,b into separate arguments.
+        return " ".join([self.program, *(f'"{a}"' if " " in a or "," in a else a for a in self.args)])
 
 
 @dataclass
