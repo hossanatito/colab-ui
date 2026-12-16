@@ -15,11 +15,12 @@ GC-Labs was called *Colab-Ollama Bridge* before. Updating keeps everything: the 
 from `%APPDATA%\ColabOllamaBridge` to `%APPDATA%\GC-Labs` on first start, the API key stays the same,
 and `install_shortcut.ps1` replaces the old shortcuts. The Python package is still `colab_bridge`.
 
-> **Status (December 2026).** Everything is built, including the real Colab connection (Phase 2A),
-> and tested here against stand-ins for Colab. What's left is the acceptance run on Windows with a
-> real Google account (Phase 5); see [`docs/PLAN.md`](docs/PLAN.md). To try the app without spending
-> compute units, start it with `--backend fake`: a **simulated GPU**, marked by an orange label in
-> the header, that answers with test text.
+> **Status (December 2026).** Complete. All 14 acceptance checks pass on Windows with a real Google
+> AI Pro account: chat, the local API and its protections, auto-start, and every way the GPU gets
+> stopped (idle timeout, tray Quit, sleep, a crash, the process being killed). See
+> [`docs/PLAN.md`](docs/PLAN.md). To try the app without spending compute units, start it with
+> `--backend fake`: a **simulated GPU**, marked by an orange label in the header, that answers with
+> test text.
 
 ---
 
