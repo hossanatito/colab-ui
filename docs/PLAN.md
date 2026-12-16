@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** Phases 1, 2B, 2C, 3 and 4 done · Phase 0 spike done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md): SSH tunnel that streams token by token, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections); next is 2A (the real Colab backend). Until then the app runs on a simulated GPU · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** Phases 0, 1, 2A, 2B, 2C, 3 and 4 done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Next is Phase 5, the acceptance run on Windows with a real account · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -143,7 +143,7 @@ The catalog tags (qwen3.6, gemma4 and others from the PRD) are checked against t
 
 | Track | Scope | Depends on |
 |---|---|---|
-| **2A Colab backend** | `credentials.py` (keyring storage, refresh); `ColabBackend` over fastcolab; **Auto** provisioning (tries eligible GPUs in a preference order, backs off when a tier is full); `bootstrap.py` + `remote_agent.py` (installs zstd and Ollama, supervises `ollama serve` in a busy cell, sets the env vars, heartbeat listener, dead-man's switch, metrics); `transport.py` (the transport chosen in Phase 0); proxy-token refresh at least 5 min before expiry; persists the runtime ID and recovers **orphans** at startup via `runtimes.list`; reconnects to a runtime that is already running | Phase 0, 1B |
+| **2A Colab backend** ✅ | `auth/credentials.py` (ADC from the Setup tab's gcloud sign-in, refresh, quota project required, colaboratory-only token for the VM); `backends/colab.py` `ColabBackend` over fastcolab (discovery documents fetched anonymously); **Auto** provisioning in the manager; `backends/colab_agent.py`, one detached job that installs zstd and Ollama, supervises `ollama serve`, writes `metrics.json` and runs the dead-man's switch; `backends/colab_transport.py` (SSH tunnel on a fixed local port, reopened by the heartbeat; retries for dropped connections); proxy-token refresh 10 min before expiry; runtime ID persisted, **orphans** released at startup. Not done: keeping the credential in Windows Credential Manager (it stays in gcloud's ADC file) and re-attaching to a runtime still running after a crash (it is released instead) | Phase 0, 1B |
 | **2B Proxy** | Catch-all reverse proxy with unbuffered NDJSON/SSE passthrough; **API key** (`Authorization: Bearer` or `x-api-key`); Host and Origin allowlists; port-conflict detection; in-flight request counter; tok/s and TTFT measurement (from Ollama's native nanosecond durations, or timed at the proxy for `/v1`); **history capture** (§3.4); **wake-on-request** (§3.3); Ollama-shaped 503 responses while offline; `/api/tags` and `/v1/models` served from cache when the GPU is off (0 units) | 1B, 1D |
 | **2C Guardians** | Idle watchdog (inference requests and pulls count as activity; never kills while a request is in flight; 60 s warning event); **budget guard** (a per-session cap in units, and a "don't start below N units" floor); CCU poller (`ccu-info` every 60 s, with an estimated fallback); heartbeat sender (every 60 s, carries the metrics request, plus the downscoped token if S7-ii wins); telemetry poller | 1B |
 
@@ -205,9 +205,9 @@ Built (Phase 4), and where it differs from the table above:
   point straight at `pythonw -m colab_bridge`, so after an update run `run_windows.bat` once. CI on
   Windows runs the launcher, the shortcut script and real window-message tests.
 - **Browser opens after health checks** of both servers. A second launch opens the running dashboard.
-- **Until Phase 2A**, a build without the Colab backend falls back to the simulated GPU, with an
-  orange "simulated GPU" chip in the header. Without it the app would crash at launch, invisibly
-  under `pythonw`.
+- **Broken install:** if the Colab backend can't be imported (a missing dependency), the app falls
+  back to the simulated GPU with an orange "simulated GPU" chip in the header and logs why, rather
+  than crash at launch, invisibly under `pythonw`.
 
 ---
 

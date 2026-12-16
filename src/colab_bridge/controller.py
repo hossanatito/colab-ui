@@ -47,11 +47,11 @@ def make_backend(settings: Settings) -> Backend:
     if settings.backend == BackendKind.LOCAL:
         return LocalOllamaBackend(settings.local_ollama_url)
     try:
-        from .backends.colab import ColabBackend  # Phase 2A; imported lazily (pulls in fastcolab)
+        from .backends.colab import ColabBackend  # imported lazily: it pulls in fastcolab and asyncssh
     except ImportError:
-        # Until the Colab backend ships, run on the simulated GPU rather than fail at launch
-        # (under pythonw a crash here would be invisible). The header says so.
-        log.warning("The Colab backend isn't available in this build; using a simulated GPU.")
+        # A missing dependency (fastcolab, asyncssh) in a broken install: run on the simulated GPU
+        # rather than fail at launch (under pythonw a crash here would be invisible). The header says so.
+        log.exception("The Colab backend couldn't load; using a simulated GPU. Reinstall with run_windows.bat.")
         return FakeBackend(preinstalled_models=(settings.default_model,), token_delay=0.02, delay=1.0)
     return ColabBackend(settings)
 
@@ -138,6 +138,15 @@ class AppController:
                 log.warning("Could not list accelerators: %s", exc)
                 return []
         return self._accelerators
+
+    def sign_in_changed(self) -> None:
+        """After a Setup-tab step: drop cached Google credentials and the GPU list, so the next call
+        uses the new sign-in (or reports the sign-out) without restarting the app."""
+        forget = getattr(self.backend, "forget_sign_in", None)
+        if forget is not None:
+            forget()
+        self._accelerators = None
+        self.balance_monitor.auth_warned = False  # warn again if the new sign-in fails too
 
     def gpu_variant(self, accelerator: str | None = None) -> GpuVariant | None:
         """The card to plan for: the one running now, else the chosen (or first preferred) tier."""

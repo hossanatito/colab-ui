@@ -145,6 +145,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         async for line in wiz.run(step):
             out.append(line)
             yield gr.update(value="\n".join(out[-400:]), visible=True)
+        ctrl.sign_in_changed()
 
     ui.wiz_run.click(run, [ui.wiz_step, ui.wiz_project, ui.wiz_existing], ui.wiz_out).then(
         check, [ui.wiz_project, ui.wiz_existing], outs)
@@ -157,5 +158,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         async for line in wiz.run(step):
             out.append(line)
             yield gr.update(value="\n".join(out), visible=True)
+        ctrl.sign_in_changed()
 
     ui.wiz_signout.click(signout, None, ui.wiz_out).then(check, [ui.wiz_project, ui.wiz_existing], outs)

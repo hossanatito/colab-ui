@@ -59,13 +59,20 @@ async def test_wait_healthy_waits_for_every_url():
         await task
 
 
-def test_missing_colab_backend_falls_back_to_simulated_gpu(tmp_path):
+def test_missing_colab_backend_falls_back_to_simulated_gpu(monkeypatch):
+    import builtins
+
     from colab_bridge.backends.fake import FakeBackend
     from colab_bridge.config import BackendKind, Settings
     from colab_bridge.controller import make_backend
 
-    # Phase 2A ships colab_bridge.backends.colab; until then launch must still work.
-    try:
-        import colab_bridge.backends.colab  # noqa: F401
-    except ImportError:
-        assert isinstance(make_backend(Settings(backend=BackendKind.COLAB)), FakeBackend)
+    # A broken install (fastcolab missing) must still launch, on the simulated GPU, rather than crash.
+    real_import = builtins.__import__
+
+    def fail_colab(name, globals=None, locals=None, fromlist=(), level=0):
+        if name.endswith("backends.colab") or (level and "colab" in (fromlist or ()) and name == "backends"):
+            raise ImportError("No module named 'fastcolab'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fail_colab)
+    assert isinstance(make_backend(Settings(backend=BackendKind.COLAB)), FakeBackend)

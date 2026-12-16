@@ -14,6 +14,7 @@ import webbrowser
 
 import httpx
 
+from .backends.base import BackendError
 from .backends.fake import FakeBackend
 from .config import Settings
 from .controller import AppController
@@ -105,7 +106,10 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
               f"{'on' if settings.auto_start_on_request else 'off'}; idle timeout "
               f"{settings.idle_timeout_minutes or 'off'} min.  Ctrl+C releases the GPU and exits.")
         if start_gpu:
-            await ctrl.start_runtime()
+            try:
+                await ctrl.start_runtime()
+            except BackendError as exc:  # signed out, no GPU free...: report it and keep serving
+                print(f"GPU:        not started: {exc}")
         await stop.wait()
     finally:
         print("Shutting down: releasing the GPU...")

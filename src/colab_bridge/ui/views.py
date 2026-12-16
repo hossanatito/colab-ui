@@ -81,7 +81,7 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
     auto = "" if auto_start else '<span class="cb-chip cb-dim">auto-start off</span>'
     if snap.extra.get("simulated"):
         auto += ('<span class="cb-chip cb-sim" title="No real GPU is used: replies are canned test text. '
-                 'The Colab backend arrives in a later update.">simulated GPU</span>')
+                 'Colab is off (--backend fake) or its parts failed to load: see API &amp; Logs.">simulated GPU</span>')
     return (
         f'<div class="cb-header cb-{cls}" role="status">'
         f'<div class="cb-state"><span class="cb-dot" aria-hidden="true"></span>'

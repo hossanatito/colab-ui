@@ -98,8 +98,8 @@ class RuntimeManager:
             if self.handle is not None:
                 return self.handle
             self._cancel_start.clear()
-            candidates = await self._candidates(accelerator, preference)
-            try:
+            try:  # listing GPUs is the first call to Colab, so a sign-out shows up here
+                candidates = await self._candidates(accelerator, preference)
                 self.handle = await self._provision_with_retry(candidates)
             except AuthExpired as exc:
                 self.sm.to(S.AUTH_EXPIRED, str(exc))
@@ -194,9 +194,29 @@ class RuntimeManager:
             if not ok:
                 raise BackendError(f"Pull of {model} ended without success")
             self.model = model
+            await self._warm_up(model)
         finally:
             if self.sm.state == S.PULLING:
                 self.sm.to(S.READY, self.model or (self.handle.gpu_name if self.handle else ""))
+
+    async def _warm_up(self, model: str) -> None:
+        """Run the model once before saying Ready.
+
+        On a fresh Colab GPU the first reply costs minutes (spike run 4: load 82 s, prompt 61 s on a
+        T4) while later ones take a second. Paying that here, under a visible status, beats a first
+        chat that hangs. A failure is logged, not raised: the model is pulled and usable.
+        """
+        self.sm.to(S.PULLING, f"Warming up {model}")
+        t0 = time.monotonic()
+        try:
+            async with self.client(timeout=None) as client:
+                r = await client.post("/api/generate", json={"model": model, "prompt": "Hi", "stream": False,
+                                                             "keep_alive": -1, "options": {"num_predict": 1}})
+                r.raise_for_status()
+        except (httpx.HTTPError, BackendError) as exc:
+            log.warning("Warm-up of %s failed after %.0f s: %s", model, time.monotonic() - t0, exc)
+            return
+        log.info("Warmed up %s in %.1f s", model, time.monotonic() - t0)
 
     # ------------------------------------------------------------ stop
     async def stop(self, reason: str = "user") -> None:

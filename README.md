@@ -15,11 +15,11 @@ GC-Labs was called *Colab-Ollama Bridge* before. Updating keeps everything: the 
 from `%APPDATA%\ColabOllamaBridge` to `%APPDATA%\GC-Labs` on first start, the API key stays the same,
 and `install_shortcut.ps1` replaces the old shortcuts. The Python package is still `colab_bridge`.
 
-> **Status (December 2026).** The app, dashboard, local API, protections, tray and Windows launcher
-> are built and tested. The part that talks to Colab itself (Phase 2A) is waiting on the results of
-> the [feasibility spike](spikes/README.md). Until it lands, the app runs on a **simulated GPU**,
-> marked by an orange "simulated GPU" label in the header: everything works, but the replies are
-> test text and no compute units are used. See [`docs/PLAN.md`](docs/PLAN.md) for progress.
+> **Status (December 2026).** Everything is built, including the real Colab connection (Phase 2A),
+> and tested here against stand-ins for Colab. What's left is the acceptance run on Windows with a
+> real Google account (Phase 5); see [`docs/PLAN.md`](docs/PLAN.md). To try the app without spending
+> compute units, start it with `--backend fake`: a **simulated GPU**, marked by an orange label in
+> the header, that answers with test text.
 
 ---
 
@@ -237,7 +237,7 @@ want, `%APPDATA%\GC-Labs`. To cancel the Google credential, use **Sign out and r
 To run only the local API with no dashboard or tray (for example on a machine you don't sit at):
 
 ```sh
-run_windows.bat --console --headless           # Colab GPU (simulated until Phase 2A lands)
+run_windows.bat --console --headless           # Colab GPU
 run_windows.bat --console --headless --start   # and start the GPU at once
 ```
 

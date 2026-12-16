@@ -27,7 +27,8 @@ async def test_start_pull_ready_stop(tmp_path):
         assert mgr.persisted()["runtime_id"] == handle.runtime_id
         await mgr.stop()
         states = [e.data["new"] for e in sub.drain()]
-    assert states == [S.PROVISIONING, S.INSTALLING, S.PULLING, S.READY, S.STOPPING, S.DISCONNECTED]
+    # The second PULLING is the warm-up ("Warming up qwen3:8b").
+    assert states == [S.PROVISIONING, S.INSTALLING, S.PULLING, S.PULLING, S.READY, S.STOPPING, S.DISCONNECTED]
     assert mgr.persisted() is None
     assert await backend.list_runtimes() == []
 
@@ -133,3 +134,23 @@ async def test_balance_decreases_while_running(tmp_path):
     assert bal.units < 100 and bal.burn_per_hour == 18.0
     await mgr.stop()
     assert (await backend.balance()).burn_per_hour == 0
+
+
+async def test_signed_out_before_listing_gpus_is_auth_expired(tmp_path):
+    backend = FakeBackend()
+
+    async def signed_out():
+        raise AuthExpired("Not signed in to Google")
+
+    backend.accelerators = signed_out
+    mgr, _ = make(backend, tmp_path)
+    with pytest.raises(AuthExpired):
+        await mgr.start("auto", preference=["L4"])
+    assert mgr.state == S.AUTH_EXPIRED
+
+
+async def test_unavailable_gpu_type_is_an_error_state(tmp_path):
+    mgr, _ = make(FakeBackend(eligible=("T4",)), tmp_path)
+    with pytest.raises(BackendError, match="not available"):
+        await mgr.start("H100")
+    assert mgr.state == S.ERROR
