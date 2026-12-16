@@ -48,7 +48,8 @@ def _stat(label: str, value: str, title: str = "") -> str:
     return f'<div class="cb-stat"{t}><span class="cb-label">{E(label)}</span><span class="cb-value">{value}</span></div>'
 
 
-def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> str:
+def header_html(snap: Snapshot, *, auto_start: bool) -> str:
+    """The top bar: GPU state and figures. The local API lives on the API & Logs page."""
     label, cls = STATE_STYLE.get(snap.state, (str(snap.state), "off"))
     detail = E(snap.detail) if snap.detail and snap.state is not S.READY else ""
     running = snap.session_started is not None
@@ -83,7 +84,7 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
         auto += ('<span class="cb-chip cb-sim" title="No real GPU is used: replies are canned test text. '
                  'Colab is off (--backend fake) or its parts failed to load: see API &amp; Logs.">simulated GPU</span>')
     return (
-        f'<div class="cb-header cb-{cls}" role="status">'
+        f'<div class="cb-topbar cb-{cls}" role="status">'
         f'<div class="cb-state"><span class="cb-dot" aria-hidden="true"></span>'
         f'<span class="cb-state-label">{E(label)}</span>'
         f'<span class="cb-detail">{detail}</span>{activity}{auto}</div>'
@@ -94,9 +95,66 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
         + (_stat("Session", session) + _stat("Units used", used_s, "This session; ~ means estimated from the "
                                              "hourly rate") if running else "")
         + _stat("Balance", balance, "Compute units left on your Colab plan")
-        + _stat("Local API", f"<code>{E(proxy_url or 'starting...')}</code>")
         + "</div></div>"
     )
+
+
+# ---------------------------------------------------------------------------- brand
+
+def brand_svg(title: str = "", uid: str = "a") -> str:
+    """The GC-Labs mark (the same drawing as the tray and app icon), as inline SVG."""
+    label = f'role="img" aria-label="{E(title)}"' if title else 'aria-hidden="true"'
+    return (
+        f'<svg viewBox="0 0 64 64" {label} xmlns="http://www.w3.org/2000/svg">'
+        f'<defs><linearGradient id="cbT{uid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e2a26"/>'
+        '<stop offset="1" stop-color="#141210"/></linearGradient>'
+        f'<linearGradient id="cbG{uid}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="64"><stop offset="0" stop-color="#f6b886"/>'
+        '<stop offset="1" stop-color="#c8693a"/></linearGradient></defs>'
+        f'<rect width="64" height="64" rx="15.4" fill="url(#cbT{uid})"/>'
+        f'<path d="M48 32A16 16 0 1 1 41.18 18.89M32.64 32H48" fill="none" stroke="url(#cbG{uid})" '
+        'stroke-width="6.4" stroke-linecap="round"/></svg>')
+
+
+def empty_chat_html() -> str:
+    return ('<div class="cb-empty"><img src="/cb-static/mark.png" alt="" width="44" height="44">'
+            "<h2>Chat with your Colab GPU</h2>"
+            "<p>Send a message and the GPU starts by itself, usually in 2 to 4 minutes. "
+            "Choose the model and how much it thinks just above the message box.</p></div>")
+
+
+def context_meter_html(ctrl: AppController, thread_id: int | None, num_ctx: int | None) -> str:
+    """How much of the context window this chat fills, from the last reply's token counts."""
+    limit = int(num_ctx or DEFAULT_CONTEXT)
+    used = 0
+    if thread_id is not None:
+        for m in reversed(ctrl.store.messages(thread_id)):
+            if m.role == "assistant" and (m.prompt_tokens or m.eval_count):
+                used = (m.prompt_tokens or 0) + (m.eval_count or 0)
+                break
+    pct = min(100.0, 100 * used / limit) if limit else 0.0
+    warn = " warn" if pct >= 80 else ""
+    note = "Nothing sent yet" if not used else f"{pct:.0f}% used"
+    return ('<div class="cb-meter-card">'
+            f'<div class="cb-meter-row"><b>Context</b><span>{used:,} / {context_label(limit)} tokens</span></div>'
+            f'<div class="cb-bar{warn}" role="meter" aria-label="Context used" aria-valuemin="0" '
+            f'aria-valuemax="{limit}" aria-valuenow="{used}"><i style="width:{pct:.1f}%"></i></div>'
+            f'<div class="cb-meter-row"><span>{note}</span><span>this chat</span></div></div>')
+
+
+THINK_LABELS = {"off": "Thinking off", "on": "Thinking on", "low": "Think: low", "medium": "Think: medium",
+                "high": "Think: high"}
+
+
+def think_choices(options: list[str]) -> list[tuple[str, str]]:
+    return [(THINK_LABELS[o], o) for o in options]
+
+
+def think_default(options: list[str], current: str | None = None) -> str | None:
+    if not options:
+        return None
+    if current in options:
+        return current
+    return "medium" if "medium" in options else "on"
 
 
 # ---------------------------------------------------------------------------- models and GPUs

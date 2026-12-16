@@ -19,7 +19,7 @@ and `install_shortcut.ps1` replaces the old shortcuts. The Python package is sti
 > AI Pro account: chat, the local API and its protections, auto-start, and every way the GPU gets
 > stopped (idle timeout, tray Quit, sleep, a crash, the process being killed). See
 > [`docs/PLAN.md`](docs/PLAN.md). To try the app without spending compute units, start it with
-> `--backend fake`: a **simulated GPU**, marked by an orange label in the header, that answers with
+> `--backend fake`: a **simulated GPU**, marked by an orange label in the top bar, that answers with
 > test text.
 
 ---
@@ -95,22 +95,26 @@ for each step in order:
 
 ### Start a GPU and chat
 
-1. In the left sidebar, pick a **GPU** (or *Auto*, which tries L4 first and falls back to
+1. In the **Colab GPU** card at the foot of the left rail, pick a **GPU** (or *Auto*, which tries L4 first and falls back to
    others if it's full) and press **Start GPU**. Each GPU is labelled by strength, from *Basic* (T4) through
    *Standard* (L4), *Strong* (A100 40 GB) and *Very strong* (A100 80 GB, G4) to *Maximum* (H100), with
-   its cost in units per hour. It takes about 2–4 minutes: the header shows
+   its cost in units per hour. It takes about 2–4 minutes: the top bar shows
    *Provisioning → Installing Ollama → Pulling Model → Ready*.
-2. Pick a **Model** (the list shows only models that fit the GPU; you can also type any Ollama tag)
-   and press **Load model**, which appears once the GPU is ready. The download progress shows in the sidebar.
-3. Chat in the **Chat** tab. Thinking models show their reasoning in a collapsible block. **Parameters**
-   holds the system prompt, temperature, context length and the thinking switch.
+2. Pick a **Model** in the chip above the message box (the list shows only models that fit the GPU; you can
+   also type any Ollama tag). Once the GPU is ready, **Download model** fetches it ahead of your first message;
+   the progress shows under the message box.
+3. Chat on the **Chat** page. Next to the model, choose how much it thinks: **Thinking on / off** for models
+   such as Qwen3 and DeepSeek-R1, **Low / Medium / High** for GPT-OSS; the choice is hidden for models that
+   don't think. Their reasoning shows in a collapsible block. The right rail lists your chats, holds
+   **Parameters** (system prompt, temperature, context length) and shows how much of the context window the
+   chat fills.
 
 You don't have to press Start GPU: sending a chat message starts it for you.
 
-The header shows the state, GPU, memory use, last speed, session time, **units used this session**
+The top bar shows the state, GPU, memory use, last speed, session time, **units used this session**
 and your **balance** with the hours it lasts at the current rate.
 
-### GPU & Model Guide tab
+### GPUs & Models page
 
 - Cards for each GPU your account can use: its strength (five bars, *Basic* to *Maximum*), memory,
   bandwidth, units per hour and the hours your balance buys. Hover a GPU's name for the full card name.
@@ -137,14 +141,14 @@ The rates are fallbacks. While a GPU runs, the app shows the live rate that Cola
 
 ### Use it from other apps (the local API)
 
-The sidebar's **Local API** section has the addresses and the API key, with copy buttons. The
-**API & Logs** tab has ready-to-paste settings for each client, with your key filled in.
+The **API & Logs** page has the addresses and the API key, with copy buttons, and ready-to-paste
+settings for each client with your key filled in. The local API's details appear only there.
 
 | Setting | Value |
 |---|---|
 | Ollama URL | `http://127.0.0.1:11434` |
 | OpenAI-compatible URL | `http://127.0.0.1:11434/v1` |
-| API key | Shown in the sidebar (**Show key**). Send it as `Authorization: Bearer <key>` or `x-api-key: <key>` |
+| API key | Shown on **API & Logs** (**Show key**). Send it as `Authorization: Bearer <key>` or `x-api-key: <key>` |
 
 Examples:
 
@@ -166,7 +170,7 @@ curl http://127.0.0.1:11434/api/chat -H "Authorization: Bearer <your key>" \
   OpenAI-compatible provider with the `/v1` URL. The API & Logs tab has the exact settings.
 - **Open WebUI in Docker:** use `http://host.docker.internal:11434` as the Ollama URL. If you open
   Open WebUI in your browser at a local address, add that address (for example
-  `http://localhost:3000`) under **Allowed browser origins**.
+  `http://localhost:3000`) under API & Logs → Access → **Allowed browser origins**.
 - Requests from other apps appear in the **API & Logs** tab. Chat requests are also saved to your
   chat history, tagged with the app's name, and one conversation in VS Code stays one thread.
   Autocomplete requests go to the log only.
@@ -182,7 +186,7 @@ instead and tells you when it starts. It never takes over the port of your local
 
 | Protection | Default | Where to change it |
 |---|---|---|
-| **Stop when idle**: no chat or API request for the set time releases the GPU, with a 60-second warning first. A request still running is never cut off. | 30 min | Sidebar → Protections → *Stop when idle for* |
+| **Stop when idle**: no chat or API request for the set time releases the GPU, with a 60-second warning first. A request still running is never cut off. | 30 min | Setup → GPU protections → *Stop when idle for* |
 | **Stop on sleep**: putting the PC to sleep releases the GPU. If Windows sleeps too fast, it's released as soon as the PC wakes. | On | *Stop the GPU when this PC sleeps* |
 | **Shutdown, sign-out or restart** releases the GPU first. Windows shows "Releasing the Colab GPU so it stops using compute units" while it does. | Always | — |
 | **Quit** (tray or Ctrl+C) releases the GPU first. | Always | — |
@@ -207,12 +211,12 @@ Windows Credential Manager, and the Google credential is the one `gcloud` keeps.
 to your own Colab GPU.
 
 **Does it cost anything when the GPU is off?** No. Units are used only while a GPU runtime exists.
-The header shows when one is running, and so does the tray icon.
+The top bar shows when one is running, and so does the tray icon.
 
 **I closed the browser. Is the GPU still running?** The app is, and the GPU is too if it was started.
 Idle shutdown still applies. Click the tray icon to reopen the dashboard, or use its menu to stop.
 
-**My app says 401.** The key is missing or wrong. Copy it again from the sidebar. If an app has no
+**My app says 401.** The key is missing or wrong. Copy it again from **API & Logs**. If an app has no
 way to send a key, you can turn off **Require API key**: then any program on your PC can use the API.
 
 **My app says 503 "GPU is off".** Auto-start on request is off, the minimum balance or session cap

@@ -1,4 +1,5 @@
-"""Setup tab: connect a Google account with gcloud, one visible step at a time (plan §3.1)."""
+"""Setup page: connect a Google account with gcloud, one visible step at a time (plan §3.1), and the GPU
+protections."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import gradio as gr
 
 from ..auth.gcloud_wizard import GcloudWizard, adc_path, new_project_id, read_adc
 from ..config import BackendKind
+from . import sidebar
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -50,7 +52,7 @@ def status_md(wiz: GcloudWizard, account: str | None, project: str | None, ctrl:
                  + row(adc.usable, ("App access approved" + quota) if adc.usable else "App access not approved yet")
                  + "</ul>")
     if adc.usable and adc.quota_project:
-        parts.append("<p><b>All set.</b> Pick a GPU in the sidebar and press Start GPU.</p>")
+        parts.append("<p><b>All set.</b> Pick a GPU in the Colab GPU card and press Start GPU.</p>")
     return "".join(parts)
 
 
@@ -60,29 +62,35 @@ def needs_setup(ctrl: AppController) -> bool:
 
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.wiz = GcloudWizard()
-    gr.Markdown("## Connect your Google account")
-    ui.wiz_status = gr.HTML("Checking...")
-    with gr.Row(equal_height=False) as ui.wiz_steps_row:  # hidden once everything is done
-        with gr.Column(scale=1, min_width=240):
-            ui.wiz_step = gr.Radio(label="Steps", choices=[], type="value", elem_classes=["cb-list", "cb-steps"])
-        with gr.Column(scale=2):
-            ui.wiz_cmd = gr.Markdown("", elem_classes="cb-step")
+    with gr.Column(elem_classes="cb-panel"):
+        gr.HTML('<p class="cb-h">Connect your Google account</p><p class="cb-sub">The Colab GPU runs on your '
+                "Google AI Pro plan. Each step runs one command of Google's own gcloud tool.</p>")
+        ui.wiz_status = gr.HTML("Checking...")
+        with gr.Row(equal_height=False) as ui.wiz_steps_row:  # hidden once everything is done
+            with gr.Column(scale=1, min_width=240):
+                ui.wiz_step = gr.Radio(label="Steps", choices=[], type="value", elem_classes=["cb-list", "cb-steps"])
+            with gr.Column(scale=2):
+                ui.wiz_cmd = gr.Markdown("", elem_classes="cb-step")
+                with gr.Row():
+                    ui.wiz_run = gr.Button("Run this step", variant="primary", scale=0, min_width=160)
+                    ui.wiz_check = gr.Button("Check again", scale=0, min_width=140)
+                ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=8, max_lines=20,
+                                     visible=False)  # shown once a step runs
+        with gr.Accordion("Google Cloud project", open=False):
             with gr.Row():
-                ui.wiz_run = gr.Button("Run this step", variant="primary", scale=0, min_width=160)
-                ui.wiz_check = gr.Button("Check again", scale=0, min_width=140)
-            ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=8, max_lines=20,
-                                 visible=False)  # shown once a step runs
-    with gr.Accordion("Google Cloud project", open=False):
-        with gr.Row():
-            ui.wiz_project = gr.Textbox(label="Project for the app", value=new_project_id(), scale=3,
-                                        info="A new free project is created unless you tick 'use existing'.")
-            ui.wiz_existing = gr.Checkbox(label="Use an existing project", value=False, scale=1)
-    with gr.Accordion("Security notes", open=False):
-        gr.Markdown(SECURITY_NOTE)
-    with gr.Accordion("Sign out", open=False):
-        gr.Markdown("Revokes this app's Google access and deletes the credential from this PC "
-                    f"(`{adc_path()}`). The GPU is released first.")
-        ui.wiz_signout = gr.Button("Sign out and revoke", variant="stop", size="sm")
+                ui.wiz_project = gr.Textbox(label="Project for the app", value=new_project_id(), scale=3,
+                                            info="A new free project is created unless you tick 'use existing'.")
+                ui.wiz_existing = gr.Checkbox(label="Use an existing project", value=False, scale=1)
+        with gr.Accordion("Security notes", open=False):
+            gr.Markdown(SECURITY_NOTE)
+        with gr.Accordion("Sign out", open=False):
+            gr.Markdown("Revokes this app's Google access and deletes the credential from this PC "
+                        f"(`{adc_path()}`). The GPU is released first.")
+            ui.wiz_signout = gr.Button("Sign out and revoke", variant="stop", size="sm")
+    with gr.Column(elem_classes="cb-panel"):
+        gr.HTML('<p class="cb-h">GPU protections</p><p class="cb-sub">Guards on compute units. Each change '
+                "saves at once.</p>")
+        sidebar.build_protections(ctrl, ui)
 
 
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
@@ -123,7 +131,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     outs = [ui.wiz_status, ui.wiz_step, ui.wiz_project, ui.wiz_existing, ui.wiz_steps_row]
 
     async def gpus_after_sign_in() -> Any:
-        """Reload the sidebar's GPU list if the Google sign-in changed (here or in a terminal)."""
+        """Reload the GPU card's list if the Google sign-in changed (here or in a terminal)."""
         if await ctrl.refresh_sign_in():
             return await ui.load_accelerators()
         return gr.update()

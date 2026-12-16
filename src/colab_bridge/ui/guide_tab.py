@@ -1,4 +1,4 @@
-"""GPU & Model Guide: what each GPU costs, which models fit, how fast they run."""
+"""GPUs & Models: what each GPU costs, which models fit, how fast they run."""
 
 from __future__ import annotations
 
@@ -33,27 +33,33 @@ def _default_key(ctrl: AppController) -> str:
 
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.guide_cards = gr.HTML(views.gpu_cards_html(ctrl, None))
-    with gr.Row():
-        ui.guide_gpu = gr.Radio(label="Show models for", choices=views.variant_choices(ctrl), value=_default_key(ctrl), scale=3,
-                                elem_classes="cb-seg")
-        ui.guide_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN, value=DEFAULT_CONTEXT,
-                                   scale=1)
-    headers, rows = views.fit_table(ctrl, _variant_by_key(ctrl, _default_key(ctrl)), DEFAULT_CONTEXT)
-    ui.guide_fit = gr.Dataframe(value=rows, headers=headers, interactive=False, wrap=True,
-                                label="Models (click a row to select it)", max_height=420, elem_classes=["cb-table", "cb-tags"],
-                                column_widths=["22%", "20%", "24%", "12%", "10%", "12%"])
-    ui.guide_selected = gr.State(None)
-    with gr.Row():
-        ui.guide_sel_md = gr.Markdown("No model selected.", elem_classes="cb-status")
-        ui.guide_load = gr.Button("Load selected model", variant="primary", size="md", scale=0, min_width=200)
-        ui.guide_speed = gr.Button("Run speed test", size="md", scale=0, min_width=160, visible=False)
-    ui.guide_speed_md = gr.Markdown("", elem_classes="cb-status")
-    with gr.Accordion("Speed on every GPU (tokens/second)", open=False):
-        gr.Markdown("Estimates come from each card's memory bandwidth and the model's size; real speed is "
-                    "usually within ±20%. Your own speed-test results replace them as you run tests. "
-                    "'-' means the model doesn't fit at 8k context.")
-        h2, r2 = views.throughput_table(ctrl)
-        ui.guide_speeds = gr.Dataframe(value=r2, headers=h2, interactive=False, wrap=True, elem_classes="cb-table")
+    with gr.Column(elem_classes="cb-panel"):
+        gr.HTML('<p class="cb-h">Models for a GPU</p><p class="cb-sub">Which models fit, how much memory they '
+                "need and how fast they answer. Click a row to choose it.</p>")
+        with gr.Row(equal_height=False):
+            ui.guide_gpu = gr.Radio(label="GPU", choices=views.variant_choices(ctrl), value=_default_key(ctrl),
+                                    scale=3, elem_classes="cb-seg")
+            ui.guide_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
+                                       value=DEFAULT_CONTEXT, scale=1, min_width=160)
+        headers, rows = views.fit_table(ctrl, _variant_by_key(ctrl, _default_key(ctrl)), DEFAULT_CONTEXT)
+        ui.guide_fit = gr.Dataframe(value=rows, headers=headers, interactive=False, wrap=True, show_label=False,
+                                    label="Models (click a row to select it)", max_height=420,
+                                    elem_classes=["cb-table", "cb-tags"],
+                                    column_widths=["22%", "20%", "24%", "12%", "10%", "12%"])
+        ui.guide_selected = gr.State(None)
+        with gr.Row(equal_height=True):
+            ui.guide_sel_md = gr.Markdown("No model selected.", elem_classes="cb-status")
+            ui.guide_load = gr.Button("Load selected model", variant="primary", size="md", scale=0, min_width=200)
+            ui.guide_speed = gr.Button("Run speed test", size="md", scale=0, min_width=160, visible=False)
+        ui.guide_speed_md = gr.Markdown("", elem_classes="cb-status")
+    with gr.Column(elem_classes="cb-panel"):
+        with gr.Accordion("Speed on every GPU (tokens/second)", open=False):
+            gr.Markdown("Estimates come from each card's memory bandwidth and the model's size; real speed is "
+                        "usually within ±20%. Your own speed-test results replace them as you run tests. "
+                        "'-' means the model doesn't fit at 8k context.")
+            h2, r2 = views.throughput_table(ctrl)
+            ui.guide_speeds = gr.Dataframe(value=r2, headers=h2, interactive=False, wrap=True,
+                                           elem_classes="cb-table", show_label=False)
 
 
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
@@ -86,12 +92,12 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.guide_fit.select(select, ui.guide_fit, [ui.guide_selected, ui.guide_sel_md])
 
-    def use_selected(tag: str | None) -> tuple[Any, Any]:
+    def use_selected(tag: str | None) -> tuple[Any, Any, str]:
         if not tag:
             raise gr.Error("Click a model in the table first.")
-        return gr.update(value=tag), gr.Tabs(selected="chat")
+        return gr.update(value=tag), gr.Tabs(selected="chat"), "chat"
 
-    ui.guide_load.click(use_selected, ui.guide_selected, [ui.model, ui.tabs]).then(
+    ui.guide_load.click(use_selected, ui.guide_selected, [ui.model, ui.tabs, ui.nav]).then(
         ui.load_model_fn, ui.model, ui.pull_status)
 
     async def run_speed(tag: str | None, model: str):

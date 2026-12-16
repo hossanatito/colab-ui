@@ -45,7 +45,37 @@ class ChatOptions:
     system: str = ""
     temperature: float | None = None
     num_ctx: int | None = None
-    think: bool = False
+    # False/None: don't ask for thinking; True or "on": thinking on; "off": ask the model not to think;
+    # "low" / "medium" / "high": a thinking budget, for models that take one (gpt-oss).
+    think: bool | str | None = False
+
+
+THINK_LEVELS = ("low", "medium", "high")
+
+
+def think_value(think: bool | str | None) -> bool | str | None:
+    """What goes in Ollama's ``think`` field, or None to leave it out."""
+    if think is True or think == "on":
+        return True
+    if think == "off":
+        return False
+    if isinstance(think, str) and think in THINK_LEVELS:
+        return think
+    return None
+
+
+def thinking_options(model: str | None, capabilities: tuple[str, ...] | list[str] | None) -> list[str]:
+    """The thinking settings ``model`` accepts: levels, on/off, or none.
+
+    ``capabilities`` comes from the catalog or Ollama's /api/show; None means unknown (a tag that isn't in
+    the catalog and no GPU to ask), which offers on/off: a model that can't think is retried without it.
+    """
+    family = (model or "").split(":", 1)[0].split("/")[-1].lower()
+    if capabilities is not None and "thinking" not in capabilities:
+        return []
+    if family.startswith("gpt-oss"):
+        return list(THINK_LEVELS)  # gpt-oss always thinks; Ollama takes a budget, not on/off
+    return ["off", "on"]
 
 
 @dataclass
@@ -88,7 +118,7 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
         yield ChatEvent("error", f"The GPU didn't start: {exc}", thread_id)
         return
     except TimeoutError:
-        yield ChatEvent("error", "The GPU is taking unusually long to start. Check the status bar.", thread_id)
+        yield ChatEvent("error", "The GPU is taking unusually long to start. Check the top bar.", thread_id)
         return
 
     body: dict[str, Any] = {"model": opts.model, "messages": _messages_for(ctrl, thread_id, opts.system),
@@ -96,8 +126,8 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
     options = {k: v for k, v in (("temperature", opts.temperature), ("num_ctx", opts.num_ctx)) if v is not None}
     if options:
         body["options"] = options
-    if opts.think:
-        body["think"] = True
+    if (think := think_value(opts.think)) is not None:
+        body["think"] = think
 
     content: list[str] = []
     thinking: list[str] = []
@@ -126,9 +156,10 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
                 if retry is None:
                     break
                 if retry == "retry-no-think":
-                    body.pop("think", None)
-                    yield ChatEvent("status", f"{opts.model} doesn't support thinking; answering without it.",
-                                    thread_id)
+                    asked = body.pop("think", None)
+                    if asked:
+                        yield ChatEvent("status", f"{opts.model} doesn't support thinking; answering without it.",
+                                        thread_id)
                     continue
                 yield ChatEvent("status", f"Downloading {opts.model} to the GPU...", thread_id)
                 try:
@@ -180,7 +211,7 @@ async def _one_request(ctrl: AppController, body: dict[str, Any]) -> AsyncIterat
                 if resp.status_code == 404 and "not found" in msg:
                     yield ChatEvent("retry-pull")
                     return
-                if "does not support thinking" in msg and body.get("think"):
+                if "does not support thinking" in msg and "think" in body:
                     yield ChatEvent("retry-no-think")
                     return
                 raise _ChatError(f"Ollama: {msg}")
@@ -206,3 +237,21 @@ def _stats(part: dict[str, Any]) -> dict[str, Any]:
     n, ns = part.get("eval_count"), part.get("eval_duration")
     return {"eval_count": n, "eval_ms": ns / 1e6 if ns else None, "prompt_tokens": part.get("prompt_eval_count"),
             "tok_per_s": round(n / (ns / 1e9), 1) if n and ns else None, "done_reason": part.get("done_reason")}
+
+
+async def model_thinking_options(ctrl: AppController, model: str | None) -> list[str]:
+    """:func:`thinking_options` for ``model``: from the catalog, else from the GPU's Ollama when one runs."""
+    model = (model or "").strip()
+    if not model:
+        return []
+    entry = ctrl.catalog.model(model)
+    caps: tuple[str, ...] | list[str] | None = entry.capabilities if entry and entry.capabilities else None
+    if caps is None and ctrl.runtime.ready:
+        try:
+            async with ctrl.runtime.client(timeout=httpx.Timeout(5.0)) as client:  # type: ignore[arg-type]
+                r = await client.post("/api/show", json={"model": model})
+            if r.status_code == 200:
+                caps = r.json().get("capabilities")
+        except (httpx.HTTPError, RuntimeGone, ValueError) as exc:
+            log.debug("Couldn't read %s's capabilities: %s", model, exc)
+    return thinking_options(model, caps)

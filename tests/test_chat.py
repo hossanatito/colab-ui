@@ -70,3 +70,34 @@ async def test_stopping_mid_reply_keeps_partial_answer(make_ctrl):
     msgs = ctrl.store.messages(tid)
     assert msgs[-1].role == "assistant" and msgs[-1].content.startswith("Fake")
     assert ctrl.activity.in_flight == 0
+
+
+def test_thinking_options_follow_the_model():
+    from colab_bridge.chat import think_value, thinking_options
+
+    assert thinking_options("gpt-oss:20b", ["completion", "thinking"]) == ["low", "medium", "high"]
+    assert thinking_options("qwen3:8b", ["completion", "thinking"]) == ["off", "on"]
+    assert thinking_options("llama3.3:70b", ["completion", "tools"]) == []
+    assert thinking_options("someone/new-model:7b", None) == ["off", "on"]  # unknown: offer it, retried without
+    assert [think_value(v) for v in ("on", "off", "high", True, None, False)] == [True, False, "high", True, None,
+                                                                                    None]
+
+
+async def test_thinking_level_and_off_reach_ollama(make_ctrl):
+    ctrl = make_ctrl()
+    events = await collect(stream_chat(ctrl, None, "hi", ChatOptions("qwen3:8b", think="high")))
+    fake = ctrl.backend.server(ctrl.runtime.handle).fake
+    assert fake.last_chat["think"] == "high" and any(e.kind == "thinking" for e in events)
+    events = await collect(stream_chat(ctrl, None, "hi", ChatOptions("qwen3:8b", think="off")))
+    assert fake.last_chat["think"] is False and not any(e.kind == "thinking" for e in events)
+
+
+async def test_model_thinking_options_use_catalog_then_gpu(make_ctrl):
+    from colab_bridge.chat import model_thinking_options
+
+    ctrl = make_ctrl()
+    assert await model_thinking_options(ctrl, "gpt-oss:20b") == ["low", "medium", "high"]
+    assert await model_thinking_options(ctrl, "") == []
+    await ctrl.start_runtime("L4")
+    ctrl.backend.server(ctrl.runtime.handle).fake.models.add("custom:1b")
+    assert await model_thinking_options(ctrl, "custom:1b") == ["off", "on"]  # from /api/show
