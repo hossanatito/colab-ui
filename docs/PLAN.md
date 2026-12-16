@@ -289,6 +289,7 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 | No transport works (S5 fails) | Stop and re-plan (an authenticated tunnel would need a new decision) |
 | `/tun/m/ccu-info` is undocumented and could change | Fall back to estimated burn; it's isolated in `guardians/ccu.py` |
 | fastcolab API churn | Pin the version; it's wrapped behind `Backend` |
+| Google refuses the Colab **discovery document** when it's requested with ADC plus a quota project (403 `ACCESS_DENIED`), while real API calls with the same credentials work (seen in the first spike run) | Fetch the public discovery documents anonymously and build the fastcolab client from them (`connect_colab` in the spike); the 2A backend does the same |
 | GPU tier full at peak times | Auto mode with retry and backoff; the UI shows `Queued/Retrying` |
 | Colab's 24 h cap or capacity reclaim | Detect `Reclaimed`, notify, and offer one-click re-provision of the same model |
 | Model tags go stale | Catalog JSON plus a registry check before pull |

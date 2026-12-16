@@ -178,6 +178,29 @@ API_HINTS = {
 }
 
 
+async def connect_colab(creds: Any) -> Any:
+    """fastcolab's ``Colab.connect`` without its one failing request.
+
+    ``Colab.connect`` downloads the API's discovery documents with the sign-in and the quota project
+    attached, and Google refuses that combination (403 ACCESS_DENIED) even though the documents are
+    public and real API calls with the same credentials work. So fetch the documents anonymously and
+    hand them over; every API call still carries the sign-in and quota project.
+    """
+    import httpx
+    from fastcolab import Colab
+    from fastcolab.core import COLAB_V1_URL, COLAB_V1BETA_URL
+    from fastgws.core import GWSApi
+
+    async with httpx.AsyncClient(timeout=30) as c:
+        docs = []
+        for url in (COLAB_V1BETA_URL, COLAB_V1_URL):
+            r = await c.get(url)
+            r.raise_for_status()
+            docs.append(r.json())
+    v1b, v1 = (GWSApi(service=d.get("name"), version=d.get("version"), creds=creds, doc=d) for d in docs)
+    return Colab(v1b, v1, creds=creds, drive=None)
+
+
 def _error_of(r: Any) -> dict[str, Any]:
     """Google's error as {error, message, reason, metadata}; empty when the call worked."""
     if r.status_code < 400:
@@ -240,7 +263,7 @@ async def probe_api(creds: Any, quota_project: str | None) -> dict[str, Any]:
                                    else "organisation domain" if email else "unknown")
         except (httpx.HTTPError, ValueError):
             out["account_kind"] = "unknown"
-    main = out["discovery_signed_in"]
+    main = out["subscription_signed_in"]  # a real API call decides; the discovery rows are context
     out["signed_in_status"] = main.get("status", 0)
     out["error_reason"], out["error_message"] = main.get("reason") or main.get("error"), main.get("message")
     return out
@@ -521,6 +544,9 @@ async def stage_free(report: Report, args: argparse.Namespace) -> tuple[Any, Any
             c.detail = "WARNING: no quota project; run 'gcloud auth application-default set-quota-project'"
         probe = await probe_api(creds, quota_project)
         c.data["api_probe"] = probe
+        if probe["discovery_signed_in"].get("status") != 200:
+            say("  Note: Google refuses the API description with the project attached; it's public, so it is\n"
+                "  fetched anonymously instead. Real Colab calls still use your sign-in.")
         if probe["signed_in_status"] >= 400 and probe.get("subscription_no_quota_project", {}).get("status") == 200:
             # Colab answers when no project is billed: carry on that way and record it.
             say("  Colab refuses calls billed to the project but answers without one: continuing without it.")
@@ -532,9 +558,8 @@ async def stage_free(report: Report, args: argparse.Namespace) -> tuple[Any, Any
             say(f"  Colab API refused the sign-in: {reason}\n  {probe.get('error_message') or ''}\n  "
                 + hint.format(project=quota_project or "(none set)"))
             raise SpikeAbort(f"Colab API refused the sign-in: {reason}")
-        from fastcolab import Colab
 
-        colab = await Colab.connect(creds=creds, drive=False)
+        colab = await connect_colab(creds)
         tier = await colab.subscription()
         c.data["tier"] = tier
         if tier in ("", "SUBSCRIPTION_TIER_FREE", "SUBSCRIPTION_TIER_UNSPECIFIED"):
@@ -832,9 +857,8 @@ async def wait_gone(colab: Any, name: str, timeout_s: float) -> float | None:
 
 async def cleanup(args: argparse.Namespace) -> int:
     creds, _ = load_credentials()
-    from fastcolab import Colab
 
-    colab = await Colab.connect(creds=creds, drive=False)
+    colab = await connect_colab(creds)
     runtimes = await colab.runtimes()
     if not runtimes:
         say("No active Colab runtimes. Nothing to clean up.")
