@@ -24,7 +24,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.search = gr.Textbox(placeholder="Search chats", show_label=False, container=False)
             ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
                                   elem_classes=["cb-list", "cb-threads"], type="value")
-            with gr.Row():
+            with gr.Row(visible=False) as ui.thread_actions:  # only with a chat open
                 ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80)
                 ui.export_chat = gr.DownloadButton("Export", size="sm", min_width=80)
             with gr.Accordion("Parameters", open=False):
@@ -75,6 +75,8 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         return str(export_thread(ctrl.store, tid, data_dir() / "exports"))
 
     ui.export_chat.click(export, ui.thread_id, ui.export_chat)
+
+    ui.thread_id.change(lambda tid: gr.update(visible=tid is not None), ui.thread_id, ui.thread_actions)
 
     ui.preset.change(lambda p: SYSTEM_PRESETS.get(p, ""), ui.preset, ui.system)
     for comp in (ui.num_ctx, ui.model):

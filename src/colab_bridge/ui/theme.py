@@ -242,6 +242,20 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .sidebar .label-wrap { padding: 12px 0 !important; border-top: 1px solid var(--border-color-primary); font-weight: 600;
   border-radius: 0 !important; }
 .sidebar .label-wrap span:first-child { font-size: 15px; font-weight: 600; }
+/* nested accordion (Local API > Advanced): quieter, no divider of its own */
+.sidebar .cb-nested .label-wrap { border-top: 0; padding: 4px 0 !important; }
+.sidebar .cb-nested .label-wrap span:first-child { font-size: 13px; font-weight: 500;
+  color: var(--body-text-color-subdued); }
+
+/* wordmark: the tray icon's tile, ring and dot, drawn in CSS */
+.cb-brand { display: flex; align-items: center; gap: 10px; padding: 2px 0 6px; }
+.cb-brand-name { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; color: var(--body-text-color); }
+.cb-mark-logo { position: relative; width: 26px; height: 26px; border-radius: 6px; background: var(--color-accent);
+  flex: none; }
+.cb-mark-logo::before { content: ""; position: absolute; inset: 4px 6px 6px 4px; border: 2.5px solid #fff;
+  border-right-color: transparent; border-radius: 50%; }
+.cb-mark-logo::after { content: ""; position: absolute; width: 8px; height: 8px; right: 3px; bottom: 3px;
+  border-radius: 50%; background: var(--cb-ok); box-shadow: 0 0 0 2px #fff; }
 /* accordion chevron: points right when closed, up when open (Gradio rotates the icon 90deg when closed) */
 .label-wrap .icon { font-size: 0 !important; width: 16px; height: 16px; display: inline-grid; place-items: center;
   color: var(--body-text-color-subdued); transition: transform 200ms var(--cb-ease); }
@@ -285,6 +299,12 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
   background: var(--background-fill-primary); display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .cb-card-title { font-weight: 600; font-size: 17px; letter-spacing: -0.01em; display: flex; gap: 8px; align-items: center; }
 .cb-card-sub { color: var(--body-text-color-subdued); font-size: 13px; margin-bottom: 6px; }
+/* strength: five bars, the filled ones in the accent */
+.cb-grade { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; margin-bottom: 6px;
+  color: var(--body-text-color-subdued); }
+.cb-meter { display: inline-flex; gap: 3px; align-items: flex-end; }
+.cb-meter i { width: 5px; height: 12px; border-radius: 1.5px; background: var(--border-color-primary); }
+.cb-meter i.on { background: var(--color-accent); }
 .cb-card-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
 .cb-card-facts dt { color: var(--body-text-color-subdued); }
 .cb-card-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -294,8 +314,11 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .cb-table table, .cb-table th, .cb-table td, .cb-table th *, .cb-table td * { font-family: var(--font) !important; }
 .cb-table th, .cb-table th * { font-size: 13px !important; font-weight: 500 !important;
   color: var(--body-text-color-subdued) !important; }
-.cb-table td, .cb-table td * { font-size: 14px !important; font-variant-numeric: tabular-nums; }
-.cb-tags td:nth-child(2), .cb-tags td:nth-child(2) * { font-family: var(--font-mono) !important; font-size: 13px !important; }
+/* cells: <td> in short tables, .body-cell divs once Gradio virtualises a long one */
+.cb-table td, .cb-table td *, .cb-table .body-cell, .cb-table .body-cell * { font-family: var(--font) !important;
+  font-size: 14px !important; font-variant-numeric: tabular-nums; }
+.cb-tags td:nth-child(2), .cb-tags td:nth-child(2) *, .cb-tags .body-cell:nth-child(2),
+.cb-tags .body-cell:nth-child(2) * { font-family: var(--font-mono) !important; font-size: 13px !important; }
 .cb-table tbody tr { cursor: pointer; }
 
 /* ---------------------------------------------------------------- setup */

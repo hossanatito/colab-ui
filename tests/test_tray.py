@@ -38,7 +38,7 @@ async def test_model_text_and_actions(make_ctrl):
     assert m.status_line() == "GPU off" and m.can_start() and not m.can_stop() and m.kind == "off"
     await ctrl.start_runtime("L4")
     ctrl.balance = Balance(123.4, 3.0, estimated=False)
-    assert m.status_line().startswith("Ready · NVIDIA L4 · 0 min")
+    assert m.status_line().startswith("Ready · NVIDIA L4 (Standard) · 0 min")
     assert "Balance: 123 units" in m.tooltip() and len(m.tooltip()) <= 127
     assert not m.can_start() and m.can_stop() and m.kind == "ok"
 

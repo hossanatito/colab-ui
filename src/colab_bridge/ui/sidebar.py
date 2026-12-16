@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import gradio as gr
 
+from .. import APP_TITLE
 from ..backends.base import BackendError
 from ..runtime.state import RuntimeState as S
 from . import views
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
     from ..controller import AppController
 
 IDLE_CHOICES = [("15 min", 15), ("30 min", 30), ("60 min", 60), ("Off", 0)]
+BRAND_HTML = ('<div class="cb-brand"><span class="cb-mark-logo" aria-hidden="true"></span>'
+              f'<span class="cb-brand-name">{APP_TITLE}</span></div>')
 
 
 def _accel_value(ctrl: AppController) -> str:
@@ -24,9 +27,10 @@ def _accel_value(ctrl: AppController) -> str:
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     s = ctrl.settings
     with gr.Sidebar(width=350, open=True):
-        ui.accel = gr.Dropdown(label="GPU type", choices=[("Auto (best available)", "auto")],
-                               value=_accel_value(ctrl), interactive=True,
-                               info="Auto tries your preferred GPUs in order and skips any that are full.")
+        gr.HTML(BRAND_HTML)
+        # Hidden while a GPU runs (button_states): it can't be changed then, and the header names the card.
+        ui.accel = gr.Dropdown(label="GPU", choices=[("Auto (best available)", "auto")],
+                               value=_accel_value(ctrl), interactive=True)
         # One of the two shows at a time (button_states): one clear action for the GPU's state.
         ui.start_btn = gr.Button("Start GPU", variant="primary", size="md")
         ui.stop_btn = gr.Button("Stop & release GPU", variant="stop", size="md", visible=False)
@@ -34,8 +38,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
 
         ui.model = gr.Dropdown(label="Model", choices=views.preset_choices(ctrl, ctrl.gpu_variant()),
                                value=s.default_model, allow_custom_value=True, interactive=True,
-                               info="Models that fit this GPU. You can also type any Ollama tag.")
-        ui.load_btn = gr.Button("Load model", size="md")
+                               info="Models that fit this GPU. Or type any Ollama tag.")
+        ui.load_btn = gr.Button("Load model", size="md", visible=False)  # once the GPU is ready
         ui.pull_status = gr.Markdown("", elem_classes="cb-status")
 
         with gr.Accordion("Local API", open=False):
@@ -48,13 +52,14 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             with gr.Row():
                 ui.show_key = gr.Checkbox(label="Show key", value=False, visible=s.require_api_key)
                 ui.rotate_key = gr.Button("New key", size="sm", visible=s.require_api_key)
-            ui.require_key = gr.Checkbox(label="Require API key", value=s.require_api_key,
-                                         info="Turn off only for clients that can't send one. Any program on "
-                                              "this PC can then use your GPU.")
-            ui.origins = gr.Textbox(label="Allowed browser origins", value=", ".join(s.allowed_origins),
-                                    placeholder="e.g. http://localhost:3000",
-                                    info="Web pages that may call the local API from your browser. Apps that "
-                                         "aren't web pages don't need this.")
+            with gr.Accordion("Advanced", open=False, elem_classes="cb-nested"):
+                ui.require_key = gr.Checkbox(label="Require API key", value=s.require_api_key,
+                                             info="Turn off only for clients that can't send one. Any program on "
+                                                  "this PC can then use your GPU.")
+                ui.origins = gr.Textbox(label="Allowed browser origins", value=", ".join(s.allowed_origins),
+                                        placeholder="e.g. http://localhost:3000",
+                                        info="Web pages that may call the local API from your browser. Apps "
+                                             "that aren't web pages don't need this.")
 
         with gr.Accordion("Protections", open=False):
             ui.auto_start = gr.Checkbox(label="Start the GPU when an app sends a request",
@@ -76,7 +81,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         for o in opts:
             if o.eligible and o.accelerator != "NONE":
                 tier = ctrl.catalog.gpu(o.accelerator)
-                label = f"{tier.display} · ~{tier.units_per_hour:g} units/h" if tier else o.accelerator
+                label = views.gpu_choice_label(tier) if tier else o.accelerator
                 choices.append((label, o.accelerator))
         value = ctrl.settings.accelerator if any(c[1] == ctrl.settings.accelerator for c in choices) else "auto"
         return gr.update(choices=choices, value=value)
@@ -194,12 +199,14 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.floor.change(saver("min_balance_units", lambda v: float(v or 0)), ui.floor, ui.settings_msg)
 
 
-def button_states(ctrl: AppController) -> tuple[Any, Any, Any]:
-    """(start, stop, cancel) updates for the current state."""
+def button_states(ctrl: AppController) -> tuple[Any, Any, Any, Any, Any]:
+    """(start, stop, cancel, GPU picker, load model) updates: only what the GPU's state lets you use."""
     st = ctrl.runtime.state
     running = ctrl.runtime.handle is not None
     starting = st.is_busy or st is S.PULLING
     idle = not running and not starting
     return (gr.update(visible=idle, interactive=idle),
             gr.update(visible=not idle, interactive=st is not S.STOPPING),
-            gr.update(visible=st is S.QUEUED))
+            gr.update(visible=st is S.QUEUED),
+            gr.update(visible=idle),
+            gr.update(visible=st is S.READY))

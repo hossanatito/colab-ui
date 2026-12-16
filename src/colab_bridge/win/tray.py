@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
 
+from .. import APP_TITLE
 from ..backends.base import BackendError
 from ..backends.fake import FakeBackend
 from ..runtime.state import RuntimeState as S
@@ -29,9 +30,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-APP_TITLE = "Colab-Ollama Bridge"
 COLORS = {"off": (148, 163, 184), "busy": (217, 119, 6), "ok": (22, 163, 74), "bad": (220, 38, 38)}
-BRAND = (79, 70, 229)
+BRAND = (31, 45, 230)  # cobalt, the dashboard accent
 KIND = {S.READY: "ok", S.DISCONNECTED: "off", S.ERROR: "bad", S.RECLAIMED: "bad", S.AUTH_EXPIRED: "bad"}
 LABEL = {S.DISCONNECTED: "GPU off", S.QUEUED: "Waiting for a GPU", S.PROVISIONING: "Starting GPU",
          S.INSTALLING: "Installing Ollama", S.PULLING: "Downloading model", S.READY: "Ready",
@@ -44,7 +44,7 @@ def state_kind(state: S) -> str:
 
 
 def icon_image(kind: str, size: int = 64) -> Image.Image:
-    """Indigo tile with a white ring (the 'C' of Colab) and a status dot."""
+    """Cobalt tile with a white ring and a status dot (the GC-Labs mark)."""
     s = size
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -78,7 +78,8 @@ class TrayModel:
         snap = self.ctrl.snapshot()
         parts = [LABEL.get(snap.state, str(snap.state))]
         if snap.gpu_name:
-            parts.append(snap.gpu_name)
+            grade = snap.extra.get("gpu_grade")
+            parts.append(f"{snap.gpu_name} ({grade})" if grade else snap.gpu_name)
         if snap.session_started:
             used = snap.extra.get("session_units") or 0.0
             est = "~" if snap.extra.get("session_units_estimated") else ""
@@ -199,7 +200,7 @@ class Tray:
         import pystray
 
         self._shown_kind = self.model.kind
-        self.icon = pystray.Icon("ColabOllamaBridge", icon_image(self._shown_kind), self.model.tooltip(),
+        self.icon = pystray.Icon(APP_TITLE, icon_image(self._shown_kind), self.model.tooltip(),
                                  self._menu(pystray))
         self._thread = threading.Thread(target=self.icon.run, name="tray", daemon=True)
         self._thread.start()

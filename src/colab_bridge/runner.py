@@ -1,6 +1,6 @@
 """Run the app: local API, protections and (unless headless) the dashboard.
 
-``uv run colab-bridge`` opens the dashboard; ``--headless`` runs only the
+``uv run gc-labs`` opens the dashboard; ``--headless`` runs only the
 local API. Either way Ctrl+C (or closing the console) releases the GPU first.
 """
 
@@ -125,7 +125,7 @@ def main(settings: Settings, *, ui: bool = True, start_gpu: bool = False, open_b
     try:
         lock.acquire({"mode": "dashboard" if ui else "headless", "ui_port": settings.ui_port})
     except AlreadyRunning as exc:
-        print(f"Colab-Ollama Bridge is already running (pid {exc.info.get('pid', '?')}).")
+        print(f"GC-Labs is already running (pid {exc.info.get('pid', '?')}).")
         if ui and exc.info.get("ui_port"):
             webbrowser.open(f"http://127.0.0.1:{exc.info['ui_port']}/")
         return 1

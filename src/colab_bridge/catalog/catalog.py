@@ -12,12 +12,25 @@ from typing import Any
 from .fit import DEFAULT_CONTEXT, FitResult, check_fit, estimate_tok_s, max_context
 from .gguf import KVGroup, ModelFacts
 
+GRADE_LABELS = {1: "Basic", 2: "Standard", 3: "Strong", 4: "Very strong", 5: "Maximum"}
+GRADE_MAX = 5
+
+
+def grade_label(grade: int) -> str:
+    """Strength in words: 'Standard' for an L4 (gpus.json grades memory and speed together, 1-5)."""
+    return GRADE_LABELS.get(grade, "")
+
 
 @dataclass(frozen=True)
 class GpuVariant:
     gpu_name: str
     vram_mib: int
     bandwidth_gbs: float
+    grade: int = 0  # strength 1-5; 0 = take the tier's
+
+    @property
+    def grade_label(self) -> str:
+        return grade_label(self.grade)
 
     @property
     def vram_gb(self) -> float:
@@ -36,6 +49,11 @@ class GpuTier:
     variants: tuple[GpuVariant, ...]
     units_per_hour: float
     notes: str = ""
+    grade: int = 0  # strength 1-5 before Colab says which variant it gave (A100: 40 or 80 GB)
+
+    @property
+    def grade_label(self) -> str:
+        return grade_label(self.grade)
 
     @property
     def smallest(self) -> GpuVariant:
@@ -136,11 +154,14 @@ class Catalog:
     def load(cls, models_path: Path | None = None, gpus_path: Path | None = None) -> Catalog:
         models_raw = _read_json(models_path, "models.json")
         gpus_raw = _read_json(gpus_path, "gpus.json")
-        gpus = {
-            key: GpuTier(key, g["display"], tuple(GpuVariant(**v) for v in g["variants"]),
-                         float(g["units_per_hour"]), g.get("notes", ""))
-            for key, g in gpus_raw["accelerators"].items()
-        }
+        if labels := gpus_raw.get("grade_labels"):
+            GRADE_LABELS.update({int(k): v for k, v in labels.items()})
+        gpus = {}
+        for key, g in gpus_raw["accelerators"].items():
+            tier_grade = int(g.get("grade", 0))
+            variants = tuple(GpuVariant(**{**v, "grade": int(v.get("grade", tier_grade))}) for v in g["variants"])
+            gpus[key] = GpuTier(key, g["display"], variants, float(g["units_per_hour"]), g.get("notes", ""),
+                                tier_grade)
         models = [_model_from_json(m) for m in models_raw["models"]]
         return cls(gpus, models, float(gpus_raw.get("bandwidth_efficiency", 0.75)),
                    float(gpus_raw.get("per_token_overhead_ms", 4.0)), int(gpus_raw.get("reserve_mib", 600)))

@@ -1,6 +1,6 @@
 """SQLite history: chats, the proxy request log, speed tests and GPU sessions.
 
-Stored at ``%APPDATA%\\ColabOllamaBridge\\history.db``. Calls are short and
+Stored at ``%APPDATA%\\GC-Labs\\history.db``. Calls are short and
 synchronous, guarded by a lock so the proxy, UI and watchdogs (all on one event
 loop, plus the tray thread) can share one connection safely.
 """

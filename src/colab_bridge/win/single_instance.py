@@ -18,7 +18,7 @@ from ..config import data_dir
 
 class AlreadyRunning(RuntimeError):
     def __init__(self, info: dict[str, Any]):
-        super().__init__(f"Colab-Ollama Bridge is already running (pid {info.get('pid', '?')})")
+        super().__init__(f"GC-Labs is already running (pid {info.get('pid', '?')})")
         self.info = info
 
 

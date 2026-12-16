@@ -1,7 +1,8 @@
-# Colab-Ollama Bridge — Implementation Plan
+# GC-Labs — Implementation Plan
 
 **Status:** Phases 1, 2B, 2C, 3 and 4 done · Phase 0 spike ready to run (`spikes/README.md`); 2A (the real Colab backend) waits on its report, and until then the app runs on a simulated GPU · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
+**Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
 ---
 
@@ -46,7 +47,7 @@ One Python process (asyncio)
 │   │     ├── LocalOllamaBackend (dev: points at a real local Ollama)
 │   │     └── FakeBackend        (tests: scripted states + fake token streams, zero cost)
 │   ├── Guardians – idle watchdog, budget guard, heartbeat sender, CCU poller, telemetry poller
-│   ├── Store     – SQLite (%APPDATA%\ColabOllamaBridge\history.db)
+│   ├── Store     – SQLite (%APPDATA%\GC-Labs\history.db)
 │   └── Catalog   – models.json / gpus.json + VRAM-fit calculator + benchmark results
 ├── Tray thread (pystray)
 └── Windows lifecycle (hidden message window: shutdown / logoff / sleep)
@@ -152,7 +153,7 @@ Built so far (2B + 2C), and where they differ from the table above:
 - **Keep-alive bytes only for OpenAI SSE streams** (`: waking the GPU` comments). Ollama's NDJSON clients fail on blank lines, so native and non-streaming requests are held open silently instead.
 - **Offline answers** cover `/api/tags`, `/v1/models`, `/api/version`, `/api/ps` and `/api/show` (cached per model). If nothing is cached yet, the default model is listed.
 - **A crashed run's runtime is released at start-up.** Other runtimes on the account, such as a notebook open in the browser, are only reported, never deleted.
-- **Headless mode:** `uv run colab-bridge --headless [--backend local|fake] [--start]`. Verified with `ollama-python`, the `openai` SDK and `curl`, all streaming through the proxy with the API key.
+- **Headless mode:** `uv run gc-labs --headless [--backend local|fake] [--start]`. Verified with `ollama-python`, the `openai` SDK and `curl`, all streaming through the proxy with the API key.
 
 Integration checkpoint at the end of Phase 2: run everything headless against `LocalOllamaBackend`. `curl`, the `openai` SDK and the `ollama` Python library all stream through `:11434` with the API key.
 
@@ -197,7 +198,7 @@ Built (Phase 4), and where it differs from the table above:
   in the runner's `finally`, in the Windows handlers, at the next launch (the saved runtime ID) and
   by the dead-man's switch. A failed release at exit is logged and doesn't stop shutdown.
 - **Tray:** the default menu item (on click) opens the dashboard. The icon is generated with Pillow
-  and also written to `.venv\colab-bridge.ico` for the shortcuts (`--make-icon`). Notifications
+  and also written to `.venv\gc-labs.ico` for the shortcuts (`--make-icon`). Notifications
   cover wake, idle warning, budget warning and stop, reclaim, and Google sign-out.
 - **Launcher:** `run_windows.bat` pins uv 0.11.32 for the fallback installer and supports
   `--console` (with further options, e.g. `--console --headless`) and `--setup-only`. Shortcuts

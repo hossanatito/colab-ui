@@ -15,8 +15,9 @@ async def test_dashboard_serves_and_guards_host(make_ctrl):
             assert r.status_code == 200 and "gradio" in r.text.lower()
             cfg = (await c.get("/config")).json()
             labels = {comp.get("props", {}).get("label") for comp in cfg["components"]}
-            assert {"GPU type", "Model", "API key", "Steps"} <= labels
-            assert "Colab-Ollama Bridge" in r.text
+            assert {"GPU", "Model", "API key", "Steps"} <= labels
+            assert "GC-Labs" in r.text
+            assert (await c.get("/cb-static/favicon.png")).content[:4] == b"\x89PNG"
             # fonts come from the app itself, never from Google
             assert "figtree-latin.woff2" in r.text and "fonts.googleapis.com" not in r.text
             font = await c.get("/cb-static/fonts/figtree-latin.woff2")

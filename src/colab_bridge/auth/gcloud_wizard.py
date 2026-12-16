@@ -120,7 +120,7 @@ async def run_process(argv: list[str], timeout_s: float) -> AsyncIterator[str]:
 
 
 def new_project_id() -> str:
-    return f"colab-bridge-{secrets.token_hex(3)}"
+    return f"gc-labs-{secrets.token_hex(3)}"
 
 
 class GcloudWizard:
@@ -148,7 +148,7 @@ class GcloudWizard:
             steps.append(Step("project", "Create a project for the app",
                               "The Colab API is called through a Google Cloud project. It's free and holds "
                               "nothing else.",
-                              ("projects", "create", project, "--name=Colab Ollama Bridge", "--set-as-default",
+                              ("projects", "create", project, "--name=GC-Labs", "--set-as-default",
                                "--quiet")))
         steps += [
             Step("enable", "Turn on the Colab API", "Lets the project start and stop Colab runtimes.",

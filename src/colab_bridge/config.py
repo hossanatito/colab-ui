@@ -1,8 +1,9 @@
 """Settings, on-disk paths and defaults.
 
 Everything the app persists lives under one data directory:
-``%APPDATA%\\ColabOllamaBridge`` on Windows (roaming profile), the platform
+``%APPDATA%\\GC-Labs`` on Windows (roaming profile), the platform
 equivalent elsewhere. Set ``COLAB_BRIDGE_HOME`` to override it (tests do this).
+A folder left by the app's earlier name (``ColabOllamaBridge``) is moved there on first start.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Any
 from platformdirs import user_data_dir
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import APP_NAME
+from . import APP_DIR, LEGACY_APP_DIR
 
 log = logging.getLogger(__name__)
 
@@ -34,9 +35,23 @@ class BackendKind(StrEnum):
 def data_dir() -> Path:
     """Directory holding settings, the history DB, logs and runtime state."""
     override = os.environ.get("COLAB_BRIDGE_HOME")
-    path = Path(override) if override else Path(user_data_dir(APP_NAME, appauthor=False, roaming=True))
+    path = Path(override) if override else _migrated(Path(user_data_dir(APP_DIR, appauthor=False, roaming=True)))
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _migrated(path: Path) -> Path:
+    """Move the folder from before the rename to its new name, once; keep using it if it can't move."""
+    legacy = path.with_name(LEGACY_APP_DIR)
+    if path.exists() or not legacy.is_dir():
+        return path
+    try:
+        legacy.rename(path)
+        log.info("Moved the data folder from %s to %s", legacy, path)
+        return path
+    except OSError as exc:  # e.g. a file in it is open in another program
+        log.warning("Couldn't move %s to %s (%s); using the old folder", legacy, path, exc)
+        return legacy
 
 
 def logs_dir() -> Path:

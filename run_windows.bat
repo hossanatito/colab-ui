@@ -1,5 +1,5 @@
 @echo off
-rem Colab-Ollama Bridge launcher.
+rem GC-Labs launcher.
 rem   run_windows.bat              install/update what's needed, then start the app (no console window)
 rem   run_windows.bat --console    start with this console window, showing the log (for troubleshooting);
 rem                                other options follow it, e.g. --console --headless

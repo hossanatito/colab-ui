@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import PlainTextResponse
 
+from .. import APP_TITLE
 from ..proxy.security import LOOPBACK_NAMES, host_name
 from ..proxy.server import bind_loopback
 from . import chat_tab, guide_tab, logs_tab, sidebar, views, wizard
@@ -29,7 +30,7 @@ STATUS_SECONDS = 5.0
 def build_ui(ctrl: AppController) -> gr.Blocks:
     ui = SimpleNamespace()
     toasts = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started", "auth.expired")
-    with gr.Blocks(title="Colab-Ollama Bridge", fill_width=True) as demo:
+    with gr.Blocks(title=APP_TITLE, fill_width=True) as demo:
         ui.demo = demo
         ui.header = gr.HTML(_header(ctrl))
         sidebar.build(ctrl, ui)
@@ -53,13 +54,14 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         def tick() -> tuple[Any, ...]:
             for ev in toasts.drain():
                 _notify(ev.topic, ev.data)
-            start, stop, cancel = sidebar.button_states(ctrl)
-            return _header(ctrl), start, stop, cancel
+            speed = gr.update(visible=ctrl.runtime.ready)  # Guide: a speed test needs a loaded model
+            return _header(ctrl), *sidebar.button_states(ctrl), speed
 
-        ui.timer.tick(tick, None, [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn], show_progress="hidden")
+        live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed]
+        ui.timer.tick(tick, None, live, show_progress="hidden")
         for btn in (ui.start_btn, ui.stop_btn, ui.cancel_btn):
-            btn.click(tick, None, [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn], show_progress="hidden")
-        demo.load(tick, None, [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn])
+            btn.click(tick, None, live, show_progress="hidden")
+        demo.load(tick, None, live)
     demo.parts = ui  # type: ignore[attr-defined]  # for tests
     return demo
 
@@ -93,7 +95,8 @@ def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAP
     app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="cb-static")  # bundled fonts
     demo = demo or build_ui(ctrl)
     return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, head=HEAD, footer_links=[],
-                               ssr_mode=False, show_error=True)
+                               ssr_mode=False, show_error=True,
+                               favicon_path=str(STATIC_DIR / "favicon.png"))
 
 
 class _EmbeddedServer(uvicorn.Server):

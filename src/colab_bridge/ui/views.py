@@ -9,7 +9,7 @@ import html
 import time
 from typing import TYPE_CHECKING, Any
 
-from ..catalog.catalog import GpuTier, GpuVariant
+from ..catalog.catalog import GRADE_MAX, GpuTier, GpuVariant
 from ..catalog.fit import CONTEXT_CHOICES, DEFAULT_CONTEXT, FitVerdict
 from ..runtime.state import RuntimeState as S
 
@@ -51,7 +51,11 @@ def _stat(label: str, value: str, title: str = "") -> str:
 def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> str:
     label, cls = STATE_STYLE.get(snap.state, (str(snap.state), "off"))
     detail = E(snap.detail) if snap.detail and snap.state is not S.READY else ""
+    running = snap.session_started is not None
+    grade = snap.extra.get("gpu_grade")
     gpu = E(snap.gpu_name or snap.accelerator or "-")
+    if grade:
+        gpu += f' <span class="cb-dim">· {E(grade)}</span>'
     m = snap.metrics
     vram = f"{m.vram_used_gb:.1f} / {m.vram_total_gb:.0f} GB" if m and m.vram_total_gb else "-"
     tok = f"{snap.last_tok_s:.1f} tok/s" if snap.last_tok_s else "-"
@@ -84,8 +88,11 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
         f'<span class="cb-state-label">{E(label)}</span>'
         f'<span class="cb-detail">{detail}</span>{activity}{auto}</div>'
         '<div class="cb-stats">'
-        + _stat("GPU", gpu) + _stat("VRAM", vram) + _stat("Speed", tok, "Last measured generation speed")
-        + _stat("Session", session) + _stat("Units this session", used_s, "~ means estimated from the hourly rate")
+        # GPU figures only mean something while one runs: hidden when it's off, speed once measured.
+        + (_stat("GPU", gpu) if running else "") + (_stat("VRAM", vram) if running and m else "")
+        + (_stat("Speed", tok, "Last measured generation speed") if running and snap.last_tok_s else "")
+        + (_stat("Session", session) + _stat("Units used", used_s, "This session; ~ means estimated from the "
+                                             "hourly rate") if running else "")
         + _stat("Balance", balance, "Compute units left on your Colab plan")
         + _stat("Local API", f"<code>{E(proxy_url or 'starting...')}</code>")
         + "</div></div>"
@@ -93,6 +100,23 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
 
 
 # ---------------------------------------------------------------------------- models and GPUs
+
+def grade_meter(grade: int) -> str:
+    """Five short bars, ``grade`` of them filled: strength at a glance."""
+    bars = "".join(f'<i class="{"on" if i < grade else ""}"></i>' for i in range(GRADE_MAX))
+    return f'<span class="cb-meter" role="img" aria-label="Strength {grade} of {GRADE_MAX}">{bars}</span>'
+
+
+def gpu_choice_label(tier: GpuTier) -> str:
+    """Sidebar GPU list entry: 'L4 · Standard · ~3 units/h'."""
+    grade = f" · {tier.grade_label}" if tier.grade_label else ""
+    return f"{tier.display.removeprefix('NVIDIA ')}{grade} · ~{tier.units_per_hour:g} units/h"
+
+
+def variant_choices(ctrl: AppController) -> list[tuple[str, str]]:
+    """Guide 'Show models for' entries: ('A100-80 · Very strong', 'A100-80')."""
+    return [(f"{key} · {v.grade_label}" if v.grade_label else key, key) for key, _t, v in variant_columns(ctrl)]
+
 
 def context_label(n: int) -> str:
     return f"{n // 1024}k"
@@ -142,7 +166,7 @@ def throughput_table(ctrl: AppController, context: int = DEFAULT_CONTEXT) -> tup
     return headers, rows
 
 
-FIT_HEADERS = ["Model", "Tag", "Use", "Download", "Memory at {ctx}", "Fits?", "Max context", "Est. tok/s"]
+FIT_HEADERS = ["Model", "Tag", "Use", "Memory at {ctx}", "Fits?", "Est. tok/s"]
 
 
 def fit_table(ctrl: AppController, variant: GpuVariant, context: int) -> tuple[list[str], list[list[Any]]]:
@@ -156,12 +180,12 @@ def fit_table(ctrl: AppController, variant: GpuVariant, context: int) -> tuple[l
         est = m.tok_s(variant, ctrl.catalog.efficiency, ctrl.catalog.overhead_ms)
         verdict = {FitVerdict.FITS: "Yes", FitVerdict.TIGHT: "Tight",
                    FitVerdict.OFFLOAD: "No (too big)"}[fit.verdict] if fit else "?"
-        rows.append([m.name, m.tag, m.use_case, fmt_gb(m.facts.size_bytes),
-                     fmt_gb(fit.need_bytes) if fit else "?", verdict,
-                     context_label(mc) if mc else "-",
+        if fit and fit.verdict is FitVerdict.OFFLOAD and mc:
+            verdict = f"Up to {context_label(mc)}"  # fits with a shorter context
+        rows.append([m.name, m.tag, m.use_case, fmt_gb(fit.need_bytes) if fit else "?", verdict,
                      f"{est[0]:.0f}-{est[1]:.0f}" if est and fit and fit.verdict is not FitVerdict.OFFLOAD else "-"])
-    order = {"Yes": 0, "Tight": 1, "?": 2, "No (too big)": 3}
-    rows.sort(key=lambda r: (order.get(r[5], 9), -_num(r[7])))
+    order = {"Yes": 0, "Tight": 1, "?": 3, "No (too big)": 4}
+    rows.sort(key=lambda r: (order.get(r[4], 2), -_num(r[5])))
     return headers, rows
 
 
@@ -188,8 +212,8 @@ def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
         elif running == tier.accelerator:
             badge = '<span class="cb-chip cb-ok-chip">running</span>'
         cards.append(
-            f'<div class="cb-card"><div class="cb-card-title">{E(key)} {badge}</div>'
-            f'<div class="cb-card-sub">{E(v.gpu_name)}</div>'
+            f'<div class="cb-card"><div class="cb-card-title" title="{E(v.gpu_name)}">{E(key)} {badge}</div>'
+            f'<div class="cb-grade">{grade_meter(v.grade)}<span>{E(v.grade_label)}</span></div>'
             '<dl class="cb-card-facts">'
             f"<dt>Memory</dt><dd>{v.vram_label}</dd><dt>Bandwidth</dt><dd>{v.bandwidth_gbs:,.0f} GB/s</dd>"
             f"<dt>Cost</dt><dd>{rate:g} units/hour{' (live)' if live else ''}</dd>{hours}</dl>"

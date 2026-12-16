@@ -21,7 +21,8 @@ dependencies = [
 ]
 
 [project.scripts]
-colab-bridge = "colab_bridge.__main__:main"
+gc-labs = "colab_bridge.__main__:main"
+colab-bridge = "colab_bridge.__main__:main"  # the name before the rename
 
 [dependency-groups]
 dev = [

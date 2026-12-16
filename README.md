@@ -1,4 +1,4 @@
-# Colab-Ollama Bridge
+# GC-Labs
 
 Run Ollama on the GPU that comes with your Google AI Pro plan (Google Colab), and use it on Windows
 as if Ollama were installed on your PC:
@@ -10,6 +10,10 @@ as if Ollama were installed on your PC:
 
 The GPU starts only when you ask for it (or when an app sends a request, if you allow that), and it is
 released when you stop it, go idle, quit, shut down or put the PC to sleep.
+
+GC-Labs was called *Colab-Ollama Bridge* before. Updating keeps everything: the data folder moves
+from `%APPDATA%\ColabOllamaBridge` to `%APPDATA%\GC-Labs` on first start, the API key stays the same,
+and `install_shortcut.ps1` replaces the old shortcuts. The Python package is still `colab_bridge`.
 
 > **Status (December 2026).** The app, dashboard, local API, protections, tray and Windows launcher
 > are built and tested. The part that talks to Colab itself (Phase 2A) is waiting on the results of
@@ -67,7 +71,7 @@ for each step in order:
 |---|---|---|
 | Install gcloud | `winget install Google.CloudSDK` | Only shown if `gcloud` isn't installed |
 | Sign in | `gcloud auth login` | Opens your browser to sign in with your Google AI Pro account |
-| Project | `gcloud projects create colab-ollama-bridge-…` (or use one you have) | Google requires a project to call the Colab API |
+| Project | `gcloud projects create gc-labs-…` (or use one you have) | Google requires a project to call the Colab API |
 | Enable the API | `gcloud services enable colaboratory.googleapis.com` | Turns on the Colab API for that project |
 | App credential | `gcloud auth application-default login --scopes=…` | Opens your browser again; this is the sign-in the app uses |
 | Quota project | `gcloud auth application-default set-quota-project …` | Bills API quota (not compute units) to your project; it's free |
@@ -90,11 +94,13 @@ for each step in order:
 
 ### Start a GPU and chat
 
-1. In the left sidebar, pick a **GPU type** (or *Auto*, which tries L4 first and falls back to
-   others if it's full) and press **Start GPU**. It takes about 2–4 minutes: the header shows
+1. In the left sidebar, pick a **GPU** (or *Auto*, which tries L4 first and falls back to
+   others if it's full) and press **Start GPU**. Each GPU is labelled by strength, from *Basic* (T4) through
+   *Standard* (L4), *Strong* (A100 40 GB) and *Very strong* (A100 80 GB, G4) to *Maximum* (H100), with
+   its cost in units per hour. It takes about 2–4 minutes: the header shows
    *Provisioning → Installing Ollama → Pulling Model → Ready*.
 2. Pick a **Model** (the list shows only models that fit the GPU; you can also type any Ollama tag)
-   and press **Load model**. The download progress shows in the sidebar.
+   and press **Load model**, which appears once the GPU is ready. The download progress shows in the sidebar.
 3. Chat in the **Chat** tab. Thinking models show their reasoning in a collapsible block. **Parameters**
    holds the system prompt, temperature, context length and the thinking switch.
 
@@ -105,22 +111,26 @@ and your **balance** with the hours it lasts at the current rate.
 
 ### GPU & Model Guide tab
 
-- Cards for each GPU your account can use: memory, bandwidth, units per hour, hours your balance buys.
-- A table of models that fit the chosen GPU at the chosen context length, with download size, memory
-  needed and estimated speed. Click a row and press **Load selected model**: it switches to Chat and
+- Cards for each GPU your account can use: its strength (five bars, *Basic* to *Maximum*), memory,
+  bandwidth, units per hour and the hours your balance buys. Hover a GPU's name for the full card name.
+- A table of models for the chosen GPU at the chosen context length, with memory needed, whether it
+  fits (or the longest context that does) and estimated speed. Click a row and press **Load selected model**: it switches to Chat and
   downloads the model.
-- **Run speed test** measures the real speed of the loaded model on your GPU and saves it. Your
+- **Run speed test** (shown while a GPU is ready) measures the real speed of the loaded model on your GPU and saves it. Your
   results then appear next to the estimates.
 
 Which GPU to pick:
 
-| GPU | Memory | ~Units/hour | Good for |
-|---|---|---|---|
-| T4 | 15 GB | 2 | Small models (8B–14B) |
-| **L4** (default) | 22 GB | 3 | The best value for models up to ~30B, such as `qwen3.6:27b` |
-| G4 (RTX PRO 6000) | 96 GB | ~8 | Big models (70B, 120B MoE) at about half the H100's price |
-| A100 | 40 or 80 GB | ~11 | Colab chooses 40 or 80 GB; the app detects which you got |
-| H100 | 80 GB | ~18 | The fastest, and the most expensive |
+| GPU | Strength | Memory | ~Units/hour | Good for |
+|---|---|---|---|---|
+| T4 | Basic | 15 GB | 2 | Small models (8B–14B) |
+| **L4** (default) | Standard | 22 GB | 3 | The best value for models up to ~30B, such as `qwen3.6:27b` |
+| A100 | Strong (40 GB) or Very strong (80 GB) | 40 or 80 GB | ~11 | Colab chooses 40 or 80 GB; the app detects which you got |
+| G4 (RTX PRO 6000) | Very strong | 96 GB | ~8 | Big models (70B, 120B MoE) at about half the H100's price |
+| H100 | Maximum | 80 GB | ~18 | The fastest, and the most expensive |
+
+Strength combines memory (which models fit) and memory bandwidth (how fast they answer), on a
+scale of 1 to 5.
 
 The rates are fallbacks. While a GPU runs, the app shows the live rate that Colab reports.
 
@@ -190,7 +200,7 @@ starts the GPU, when idle shutdown is about to happen and when a budget rule sto
 
 ## FAQ
 
-**Where is my data?** In `%APPDATA%\ColabOllamaBridge\`: `settings.json`, `history.db` (chat history),
+**Where is my data?** In `%APPDATA%\GC-Labs\`: `settings.json`, `history.db` (chat history),
 `logs\`. Run `.venv\Scripts\python -m colab_bridge --where` to print the folder. The API key is kept in
 Windows Credential Manager, and the Google credential is the one `gcloud` keeps. Nothing is uploaded except your prompts
 to your own Colab GPU.
@@ -215,7 +225,7 @@ can't reach it. Web pages can't call the local API (browser origins are blocked 
 them), and it rejects requests that don't name a local host, which stops DNS-rebinding tricks.
 
 **How do I uninstall it?** Quit from the tray, delete the folder, delete the shortcuts and, if you
-want, `%APPDATA%\ColabOllamaBridge`. To cancel the Google credential, use **Sign out and revoke** first.
+want, `%APPDATA%\GC-Labs`. To cancel the Google credential, use **Sign out and revoke** first.
 
 **Something went wrong.** Start it with `run_windows.bat --console` to see the log, or open the
 **API & Logs** tab → **App log**. The log never contains your API key or Google tokens.
@@ -244,10 +254,10 @@ uv run ruff check  # lint
 ```
 
 ```sh
-uv run colab-bridge --backend fake    # the dashboard with a simulated GPU
-uv run colab-bridge --backend local   # forwards to an Ollama already running on this PC
-uv run colab-bridge --headless --backend fake --no-tray
-uv run colab-bridge --catalog         # which preset models fit which GPU
+uv run gc-labs --backend fake    # the dashboard with a simulated GPU
+uv run gc-labs --backend local   # forwards to an Ollama already running on this PC
+uv run gc-labs --headless --backend fake --no-tray
+uv run gc-labs --catalog             # GPU strength grades and which preset models fit
 ```
 
 The code is in `src/colab_bridge/`. [`docs/PRD_v1.2.md`](docs/PRD_v1.2.md) is the current

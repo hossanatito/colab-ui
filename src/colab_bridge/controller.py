@@ -119,13 +119,15 @@ class AppController:
     def snapshot(self) -> Snapshot:
         h = self.runtime.handle
         used, estimated = self.budget.session_units()
+        variant = self.gpu_variant() if h else None
         return Snapshot(self.runtime.state, self.runtime.sm.detail,
                         accelerator=h.accelerator if h else None, gpu_name=h.gpu_name if h else None,
                         model=self.runtime.model, session_started=h.created_at if h else None,
                         metrics=self.metrics, balance=self.balance, last_tok_s=self.last_tok_s,
                         extra={"session_units": used, "session_units_estimated": estimated,
                                "in_flight": self.activity.in_flight, "idle_seconds": self.activity.idle_seconds(),
-                               "simulated": isinstance(self.backend, FakeBackend)})
+                               "simulated": isinstance(self.backend, FakeBackend),
+                               "gpu_grade": variant.grade_label if variant else ""})
 
     async def accelerator_options(self, refresh: bool = False) -> list[AcceleratorOption]:
         """GPU types the account can use (cached; refresh after signing in)."""

@@ -53,3 +53,28 @@ def test_invalid_values_in_file_fall_back(isolated_home):
     data_dir()
     settings_path().write_text(json.dumps({"proxy_host": "0.0.0.0"}))
     assert Settings.load().proxy_host == "127.0.0.1"
+
+
+def test_data_folder_from_before_the_rename_is_moved(tmp_path):
+    from colab_bridge.config import _migrated
+
+    old = tmp_path / "ColabOllamaBridge"
+    old.mkdir()
+    (old / "history.db").write_text("chats")
+    new = _migrated(tmp_path / "GC-Labs")
+    assert new == tmp_path / "GC-Labs" and (new / "history.db").read_text() == "chats" and not old.exists()
+    assert _migrated(tmp_path / "GC-Labs") == new  # nothing to do the second time
+
+
+def test_data_folder_kept_where_it_is_when_it_cannot_move(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from colab_bridge.config import _migrated
+
+    (tmp_path / "ColabOllamaBridge").mkdir()
+
+    def refuse(self, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    assert _migrated(tmp_path / "GC-Labs") == tmp_path / "ColabOllamaBridge"

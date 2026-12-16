@@ -21,6 +21,7 @@ import threading
 from collections.abc import Callable, Coroutine
 from typing import Any
 
+from .. import APP_TITLE
 from .power import PowerPolicy
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ class Bridge:
 
 
 class WindowsLifecycle:
-    CLASS_NAME = "ColabOllamaBridgeLifecycle"
+    CLASS_NAME = "GCLabsLifecycle"
 
     def __init__(self, bridge: Bridge):
         self.bridge = bridge
@@ -103,7 +104,7 @@ class WindowsLifecycle:
         except win32gui.error:  # already registered in this process (tests)
             atom = self.CLASS_NAME
         # Top-level (parent 0) but never shown: receives session and power broadcasts.
-        self.hwnd = win32gui.CreateWindowEx(0, atom, "Colab-Ollama Bridge", 0, 0, 0, 0, 0, 0, 0, hinst, None)
+        self.hwnd = win32gui.CreateWindowEx(0, atom, APP_TITLE, 0, 0, 0, 0, 0, 0, 0, hinst, None)
         try:  # also needed for some Modern Standby systems
             ctypes.windll.user32.RegisterSuspendResumeNotification(self.hwnd, 0)  # DEVICE_NOTIFY_WINDOW_HANDLE
         except (AttributeError, OSError):

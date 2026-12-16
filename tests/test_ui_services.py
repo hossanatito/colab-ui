@@ -60,12 +60,14 @@ async def test_header_shows_state_gpu_and_units(make_ctrl):
     ctrl = make_ctrl()
     html = views.header_html(ctrl.snapshot(), proxy_url="http://127.0.0.1:11434", auto_start=False)
     assert "GPU off" in html and "auto-start off" in html and "11434" in html
+    assert "VRAM" not in html and "Speed" not in html and "Balance" in html  # GPU figures hidden while off
     await ctrl.start_runtime("L4")
     ctrl.metrics = GpuMetrics("NVIDIA L4", 18.2, 22.5)
     ctrl.balance = Balance(150.0, 3.0, estimated=False)
     ctrl.last_tok_s = 12.3
     html = views.header_html(ctrl.snapshot(), proxy_url=None, auto_start=True)
     assert "Ready" in html and "NVIDIA L4" in html and "18.2 / 22 GB" in html and "12.3 tok/s" in html
+    assert "Standard" in html  # strength grade next to the card
     assert "50 h left" in html
 
 
@@ -85,8 +87,8 @@ async def test_presets_and_fit_table_follow_the_card(make_ctrl):
     g4_tags = {tag for _, tag in views.preset_choices(ctrl, g4)}
     assert "qwen3:8b" in t4_tags and "llama3.3:70b" not in t4_tags and "llama3.3:70b" in g4_tags
     headers, rows = views.fit_table(ctrl, t4, 8192)
-    assert headers[4] == "Memory at 8k"
-    verdicts = [r[5] for r in rows]
+    assert headers[3] == "Memory at 8k" and "Download" not in headers
+    verdicts = [r[4] for r in rows]
     assert verdicts[0] == "Yes" and verdicts[-1] == "No (too big)"  # fitting models first
 
 
@@ -106,6 +108,16 @@ async def test_gpu_cards_show_binary_memory_and_eligibility(make_ctrl):
     ctrl.balance = Balance(100.0, None, estimated=False)
     html = views.gpu_cards_html(ctrl, {"L4", "T4"})
     assert "40 GB" in html and "80 GB" in html and "not on your plan" in html and "50 h" in html
+    assert "Very strong" in html and "Maximum" in html and 'aria-label="Strength 5 of 5"' in html
+    assert 'title="NVIDIA L4"' in html  # full card name as a tooltip, not a line
+
+
+def test_gpu_labels_name_their_strength(make_ctrl):
+    ctrl = make_ctrl()
+    assert views.gpu_choice_label(ctrl.catalog.gpu("L4")) == "L4 · Standard · ~3 units/h"
+    choices = dict(views.variant_choices(ctrl))
+    assert choices["T4 · Basic"] == "T4" and choices["A100-80 · Very strong"] == "A100-80"
+    assert views.grade_meter(2).count('class="on"') == 2
 
 
 async def test_chat_messages_put_thinking_in_collapsible_block(make_ctrl):
@@ -160,7 +172,7 @@ async def test_wizard_steps_and_redacted_output():
                                          "token ya29.SECRETSECRETSECRET"], 0),
                          "projects create": (["ERROR: quota exceeded"], 1)})
     wiz = GcloudWizard(runner, gcloud="/usr/bin/gcloud")
-    steps = wiz.steps("colab-bridge-abc123")
+    steps = wiz.steps("gc-labs-abc123")
     assert [s.key for s in steps] == ["login", "project", "enable", "adc", "quota"]
     assert [s.key for s in wiz.steps("p", create_project=False)] == ["login", "enable", "adc", "quota"]
     adc = next(s for s in steps if s.key == "adc")
@@ -196,3 +208,14 @@ def test_read_adc(tmp_path):
     assert st.usable and st.quota_project == "proj"
     p.write_text("not json")
     assert not read_adc(p).usable
+
+
+async def test_sidebar_shows_only_what_the_gpu_state_allows(make_ctrl):
+    from colab_bridge.ui.sidebar import button_states
+
+    ctrl = make_ctrl()
+    start, stop, cancel, accel, load = button_states(ctrl)
+    assert start["visible"] and not stop["visible"] and accel["visible"] and not load["visible"]
+    await ctrl.start_runtime("L4")
+    start, stop, cancel, accel, load = button_states(ctrl)
+    assert not start["visible"] and stop["visible"] and not accel["visible"] and load["visible"]

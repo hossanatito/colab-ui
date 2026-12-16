@@ -1,5 +1,5 @@
 # Product Requirements Document (PRD)
-## Project Name: **Colab-Ollama Bridge & Desktop GUI (Windows)**
+## Project Name: **GC-Labs** (formerly Colab-Ollama Bridge & Desktop GUI, Windows)
 **Version:** 1.2 (supersedes [v1.1](PRD_v1.1_original.md))
 **Date:** December 2026
 **Target platform:** Windows 10 (build 19041+) / Windows 11, x64
@@ -48,7 +48,7 @@ Corrections:
 
 ## 1. Executive Summary
 
-**Colab-Ollama Bridge** is a Windows app that runs Ollama on the GPU included with a **Google AI Pro**
+**GC-Labs** is a Windows app that runs Ollama on the GPU included with a **Google AI Pro**
 subscription (Google Colab compute units) and makes it look local. One launch gives:
 
 - a browser dashboard at `http://127.0.0.1:7860` (chat, GPU & model guide, API & logs, setup);
@@ -226,7 +226,7 @@ Which fit where is computed, not listed by hand.
 
 ### 5.6 Feature 6: History and chat controls
 * **FR-6.1** Conversations, messages, model, source and token metrics in
-  `%APPDATA%\ColabOllamaBridge\history.db` (SQLite).
+  `%APPDATA%\GC-Labs\history.db` (SQLite).
 * **FR-6.2** History list with search, **New chat**, **Delete**, **Export** (`.md`).
 * **FR-6.3** **Parameters**: system prompt presets (None, Helpful assistant, Coding assistant,
   Explain simply) plus a free-text system prompt, temperature (0.0–1.5, default 0.7), context length
@@ -260,16 +260,16 @@ Which fit where is computed, not listed by hand.
 
 ```text
 +------------------------+----------------------------------------------------------------------+
-| SIDEBAR (white panel)  |  ● Ready  [simulated GPU]                                            |
-|                        |  GPU       VRAM          Speed      Session  Units  Balance  Local API|
-| GPU type               |  NVIDIA L4 17.4 / 22 GB  48.2 tok/s 0:42:10  2.10   183.4    127.0…  |
+| ◼ GC-Labs              |  ● Ready  [simulated GPU]                                            |
+|                        |  GPU                 VRAM     Speed   Session Units Balance Local API|
+| GPU  (hidden while on) |  NVIDIA L4 · Standard 17.4/22 48.2/s  0:42:10 2.10  183.4   127.0…   |
 | [ Auto (best avail.) ▾]|----------------------------------------------------------------------|
 | [ Start GPU ]  ← or    |  Chat   GPU & Model Guide   API & Logs   Setup                       |
 | [ Stop & release GPU ] |  ‾‾‾‾                                                                |
 |                        |  [ New chat ]            | +-------------------------------------+  |
 | Model                  |  [ Search chats ]        | |                 Explain a KV cache… | |
 | [ Qwen 3.6 27B · 18 GB▾]|  Refactor FastAPI…      | | ▸ Thinking                          | |
-| [ Load model ]         |  VS Code · 16 Dec 14:02  | | A KV cache stores…                  | |
+| [ Load model ] (ready) |  VS Code · 16 Dec 14:02  | | A KV cache stores…                  | |
 | Downloading… 71%       |  Debug tray icon         | +-------------------------------------+  |
 | ---------------------- |  Dashboard · 15 Dec      |  qwen3.6:27b · 48.2 tokens/s             |
 | Local API            › |  [Delete] [Export]       | [ Message (Enter to send)…        ➤ ■ ]  |
@@ -286,6 +286,19 @@ corners, without shadows. Labels are 13px in sentence case. One filled button pe
 and Stop & release GPU swap places with the GPU's state. Buttons step up 1px on hover and press
 down on click; focus shows a 2px ring; nothing moves under reduced motion. Dark mode follows the
 Windows setting. Notifications appear bottom-right, clear of the status bar.
+
+Progressive disclosure: controls appear only when they can be used. While the GPU is off, the
+header shows only the balance and the local API; the GPU, memory, session and units figures appear
+once a GPU runs, and speed once it has been measured. The GPU picker hides while one runs (it can't
+change then), **Load model** and the Guide's **Run speed test** appear once the GPU is ready, Delete
+and Export appear once a chat is open, the setup steps hide once setup is complete, and rarely
+changed settings (API-key requirement, browser origins, the Google Cloud project) sit in collapsed
+sections.
+
+GPU strength: every GPU carries a grade from 1 to 5, combining memory (which models fit) and
+bandwidth (how fast they run): T4 *Basic*, L4 *Standard*, A100 40 GB *Strong*, A100 80 GB and G4
+*Very strong*, H100 *Maximum*. The sidebar list, the Guide's cards (five bars) and GPU switch, the
+header and the tray show it.
 
 ---
 

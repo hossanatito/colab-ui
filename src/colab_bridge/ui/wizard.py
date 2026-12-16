@@ -62,11 +62,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.wiz = GcloudWizard()
     gr.Markdown("## Connect your Google account")
     ui.wiz_status = gr.HTML("Checking...")
-    with gr.Row():
-        ui.wiz_project = gr.Textbox(label="Google Cloud project for the app", value=new_project_id(), scale=3,
-                                    info="A new free project is created unless you tick 'use existing'.")
-        ui.wiz_existing = gr.Checkbox(label="Use an existing project", value=False, scale=1)
-    with gr.Row(equal_height=False):
+    with gr.Row(equal_height=False) as ui.wiz_steps_row:  # hidden once everything is done
         with gr.Column(scale=1, min_width=240):
             ui.wiz_step = gr.Radio(label="Steps", choices=[], type="value", elem_classes=["cb-list", "cb-steps"])
         with gr.Column(scale=2):
@@ -74,7 +70,13 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             with gr.Row():
                 ui.wiz_run = gr.Button("Run this step", variant="primary", scale=0, min_width=160)
                 ui.wiz_check = gr.Button("Check again", scale=0, min_width=140)
-            ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=8, max_lines=20)
+            ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=8, max_lines=20,
+                                 visible=False)  # shown once a step runs
+    with gr.Accordion("Google Cloud project", open=False):
+        with gr.Row():
+            ui.wiz_project = gr.Textbox(label="Project for the app", value=new_project_id(), scale=3,
+                                        info="A new free project is created unless you tick 'use existing'.")
+            ui.wiz_existing = gr.Checkbox(label="Use an existing project", value=False, scale=1)
     with gr.Accordion("Security notes", open=False):
         gr.Markdown(SECURITY_NOTE)
     with gr.Accordion("Sign out", open=False):
@@ -89,18 +91,19 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     def steps_for(project: str, existing: bool):
         return wiz.steps(project.strip(), create_project=not existing)
 
-    async def check(project: str, existing: bool) -> tuple[str, Any, Any, Any]:
+    async def check(project: str, existing: bool) -> tuple[str, Any, Any, Any, Any]:
         account = await wiz.current_account()
         current = await wiz.current_project()
-        if current and not existing and project.startswith("colab-bridge-") and read_adc().quota_project == current:
+        if current and not existing and project.startswith(("gc-labs-", "colab-bridge-")) and read_adc().quota_project == current:
             project, existing = current, True
         steps = steps_for(project, existing)
         done = _done_keys(account, current, project)
         next_key = next((st.key for st in steps if st.key not in done), steps[-1].key if steps else None)
         choices = [(f"{i + 1}. {st.title}" + ("\nDone" if st.key in done else "\nNext" if st.key == next_key else ""),
                     st.key) for i, st in enumerate(steps)]
+        complete = bool(steps) and all(st.key in done for st in steps)
         return (status_md(wiz, account, current, ctrl), gr.update(choices=choices, value=next_key),
-                gr.update(value=project), gr.update(value=existing))
+                gr.update(value=project), gr.update(value=existing), gr.update(visible=not complete))
 
     def _done_keys(account: str | None, current: str | None, project: str) -> set[str]:
         done = set()
@@ -117,7 +120,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 done.update({"quota", "enable"})
         return done
 
-    outs = [ui.wiz_status, ui.wiz_step, ui.wiz_project, ui.wiz_existing]
+    outs = [ui.wiz_status, ui.wiz_step, ui.wiz_project, ui.wiz_existing, ui.wiz_steps_row]
     ui.demo.load(check, [ui.wiz_project, ui.wiz_existing], outs)
     ui.wiz_check.click(check, [ui.wiz_project, ui.wiz_existing], outs)
     ui.tab_setup.select(check, [ui.wiz_project, ui.wiz_existing], outs)
@@ -138,10 +141,10 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         if step is None:
             raise gr.Error("Choose a step first.")
         out = [f"> {step.command_line()}"]
-        yield "\n".join(out)
+        yield gr.update(value="\n".join(out), visible=True)
         async for line in wiz.run(step):
             out.append(line)
-            yield "\n".join(out[-400:])
+            yield gr.update(value="\n".join(out[-400:]), visible=True)
 
     ui.wiz_run.click(run, [ui.wiz_step, ui.wiz_project, ui.wiz_existing], ui.wiz_out).then(
         check, [ui.wiz_project, ui.wiz_existing], outs)
@@ -153,6 +156,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         out = [f"> {step.command_line()}"]
         async for line in wiz.run(step):
             out.append(line)
-            yield "\n".join(out)
+            yield gr.update(value="\n".join(out), visible=True)
 
     ui.wiz_signout.click(signout, None, ui.wiz_out).then(check, [ui.wiz_project, ui.wiz_existing], outs)

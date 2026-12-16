@@ -33,6 +33,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "run_windows.bat failed" }
           .venv\Scripts\python.exe -m colab_bridge --version
           $v = cmd /c run_windows.bat --console --version
-          if ($LASTEXITCODE -ne 0 -or "$v" -notmatch "colab-bridge") { throw "--console did not pass its arguments on: $v" }
+          if ($LASTEXITCODE -ne 0 -or "$v" -notmatch "gc-labs") { throw "--console did not pass its arguments on: $v" }
           ./install_shortcut.ps1 -Destination $env:RUNNER_TEMP
-          if (-not (Test-Path "$env:RUNNER_TEMP\Colab-Ollama Bridge.lnk")) { throw "no shortcut" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\GC-Labs.lnk")) { throw "no shortcut" }
