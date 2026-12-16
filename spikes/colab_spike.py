@@ -498,6 +498,74 @@ async def upload(rt: Any, data: str, path: str, attempts: int = 4) -> None:
 RETRIES: list[str] = []  # recorded in the report: how often Colab needed a second try
 
 
+async def read_remote(rt: Any, path: str, attempts: int = 4) -> str | None:
+    """A file's text on the runtime, or None if it doesn't exist yet. Retries dropped connections."""
+    for i in range(attempts):
+        try:
+            return (await rt.download(path)).decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        except Exception as exc:
+            if i == attempts - 1 or not is_transient(exc):
+                raise
+            RETRIES.append(f"read {path.rsplit('/', 1)[-1]}: {type(exc).__name__}")
+            await asyncio.sleep(2 ** (i + 1))
+    return None
+
+
+async def launch_job(rt: Any, code: str, log: str, exit_file: str, name: str) -> Any:
+    """``rt.launch`` that survives a dropped connection without starting the job twice.
+
+    Returns the job handle, or None when the connection dropped after the job had already started
+    (its log file exists): the job runs, but we can't ask its kernel for its state.
+    """
+    for i in range(3):
+        try:
+            return await rt.launch(code, log=log, exit_file=exit_file)
+        except Exception as exc:
+            if not is_transient(exc):
+                raise
+            RETRIES.append(f"launch {name}: {type(exc).__name__}")
+            await asyncio.sleep(3)
+            if await read_remote(rt, log) is not None:
+                return None  # it started before the connection dropped: don't start it twice
+            if i == 2:
+                raise
+    return None
+
+
+async def run_detached(rt: Any, code: str, name: str, timeout: float) -> str:
+    """Run ``code`` on the runtime so that a dropped connection can't interrupt it (seen in run 3).
+
+    The job runs in its own kernel and prints to a log file; we follow the file over plain HTTP,
+    which is safe to retry, until the job's last line appears. Returns the log text.
+    """
+    log, exit_file = f"{REMOTE_DIR}/{name}.log", f"{REMOTE_DIR}/{name}.exit"
+    wrapped = (f"try:\n    exec({code!r}, {{'__name__': '__main__'}})\n"
+               "finally:\n    print('JOB_FINISHED', flush=True)\n")
+    await launch_job(rt, wrapped, log, exit_file, name)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        text = await read_remote(rt, log)
+        if text and "JOB_FINISHED" in text:
+            return text.replace("JOB_FINISHED", "").rstrip()
+        await asyncio.sleep(2)
+    raise TimeoutError(f"{name} didn't finish within {timeout:.0f} s")
+
+
+async def read_only_exec(rt: Any, code: str, timeout: float, attempts: int = 3) -> str:
+    """``remote_exec`` for code that only looks (GPU info, version checks): safe to run again."""
+    for i in range(attempts):
+        try:
+            return await remote_exec(rt, code, timeout)
+        except Exception as exc:
+            if i == attempts - 1 or not is_transient(exc):
+                raise
+            RETRIES.append(f"check: {type(exc).__name__}")
+            await asyncio.sleep(2 ** (i + 1))
+    raise AssertionError("unreachable")
+
+
 class WSSSHForward:
     """SSH over Colab's wss://<runtime>/colab/ssh, with a local port forwarded to the VM's Ollama.
 
@@ -689,13 +757,13 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
 
             watchdog = asyncio.create_task(kill_at_deadline())
 
-            out = await remote_exec(rt, GPU_INFO, 60)
+            out = await read_only_exec(rt, GPU_INFO, 60)
             info = json.loads(out.split("GPU_INFO ", 1)[1].splitlines()[0])
             c.data["machine"] = info
             say(f"  machine: {info}")
 
             t1 = time.monotonic()
-            out = await remote_exec(rt, INSTALL, 900)
+            out = await run_detached(rt, INSTALL, "install", 900)
             c.data["install_s"] = round(time.monotonic() - t1, 1)
             c.data["install_output"] = out[-800:]
             if "INSTALL_RC 0" not in out:
@@ -703,9 +771,9 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
 
             await upload(rt, str(time.time()), f"{REMOTE_DIR}/heartbeat")
             await upload(rt, json.dumps({"deadman_seconds": 0}), f"{REMOTE_DIR}/deadman.json")
-            job = await rt.launch(SUPERVISOR, log=f"{REMOTE_DIR}/supervisor.log",
-                                  exit_file=f"{REMOTE_DIR}/supervisor.exit")
-            c.data["supervisor_kernel"] = job.kernel_id
+            job = await launch_job(rt, SUPERVISOR, f"{REMOTE_DIR}/supervisor.log",
+                                   f"{REMOTE_DIR}/supervisor.exit", "supervisor")
+            c.data["supervisor_kernel"] = job.kernel_id if job else "unknown (connection dropped at launch)"
             up = False
             for _ in range(30):
                 try:
@@ -726,15 +794,18 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
             if not up:
                 raise RuntimeError("ollama serve did not come up; supervisor log: " + (await rt.tail(
                     f"{REMOTE_DIR}/supervisor.log"))[0][-500:])
-            state, _ = await job.status()
+            state = "unknown"
+            if job is not None:
+                with contextlib.suppress(Exception):  # informational: a dropped connection mustn't end the run
+                    state, _ = await job.status()
             c.data["supervisor_kernel_state"] = state  # 'running' == busy, which is what keeps Colab from reclaiming
-            if state != "running":
+            if state not in ("running", "unknown"):
                 c.detail = f"WARNING: supervisor kernel state is {state!r}, expected busy"
 
             t2 = time.monotonic()
-            out = await remote_exec(rt, "import subprocess\nr = subprocess.run(['ollama', 'pull', "
-                                    f"{model!r}], capture_output=True, text=True)\nprint('PULL_RC', r.returncode,"
-                                    " r.stderr[-300:])", 900)
+            out = await run_detached(rt, "import subprocess\nr = subprocess.run(['ollama', 'pull', "
+                                     f"{model!r}], capture_output=True, text=True)\nprint('PULL_RC', r.returncode,"
+                                     " r.stderr[-300:])", "pull", 900)
             c.data["pull_s"] = round(time.monotonic() - t2, 1)
             if "PULL_RC 0" not in out:
                 raise RuntimeError(f"pull failed: {out[-300:]}")

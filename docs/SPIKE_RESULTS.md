@@ -40,10 +40,23 @@ or the connection drops (read-only checks freely; uploads overwrite, so they're 
 Code that changes the machine, like the install, is not blindly re-run. The spike now does this and
 records each retry in the report.
 
-## Open (run 3)
+## Run 3: stopped early
+
+16 Dec 2026, `--skip-deadman`. Same start (T4 in 4.5 s). This time the kernel WebSocket closed
+("websocket connection lost") about 20 s into the Ollama install, which was running as an ordinary
+cell whose output streamed back over that WebSocket. Clean-up deleted the runtime.
+
+**Decision:** anything that takes more than a few seconds on the runtime (installing Ollama, pulling
+a model, the Ollama supervisor) runs **detached**: in its own kernel, printing to a log file that
+the desktop follows over plain HTTP reads, which are retried. A dropped connection then costs a
+retry, not the job. A launch that drops is only repeated if the job's log shows it never started.
+Short read-only checks are simply re-run. Two drops in the first two minutes of two runs, after a
+clean run 1, say the backend must expect them routinely.
+
+## Open (run 4)
 
 The test model thinks before answering, and run 1 counted only answer text, so it never saw tokens
-arrive. Run 1 also didn't time the tunnel apart from the model load. Run 3 adds:
+arrive. Run 1 also didn't time the tunnel apart from the model load. Run 4 adds:
 the time to the first response through the tunnel, the time to response headers, Ollama's own load
 and generation times, thinking tokens counted as tokens, and a second (warm) request, so it can
 tell whether the SSH tunnel streams token by token or buffers.
