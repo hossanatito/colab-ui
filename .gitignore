@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Secrets and local state (never commit)
+credentials.json
+client_secret*.json
+token.dat
+*.token.json
+application_default_credentials.json
+.env
+
+# Spike output (may contain runtime IDs / timings; review before sharing)
+spike_report.json
+spike_*.log
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,341 @@
+"""Pure functions that turn controller state into what the dashboard shows.
+
+Kept free of Gradio so they can be unit-tested.
+"""
+
+from __future__ import annotations
+
+import html
+import time
+from typing import TYPE_CHECKING, Any
+
+from ..catalog.catalog import GRADE_MAX, GpuTier, GpuVariant
+from ..catalog.fit import CONTEXT_CHOICES, DEFAULT_CONTEXT, FitVerdict
+from ..runtime.state import RuntimeState as S
+
+if TYPE_CHECKING:
+    from ..controller import AppController, Snapshot
+
+STATE_STYLE: dict[S, tuple[str, str]] = {
+    S.DISCONNECTED: ("GPU off", "off"),
+    S.QUEUED: ("Waiting for a GPU", "busy"),
+    S.PROVISIONING: ("Starting GPU", "busy"),
+    S.INSTALLING: ("Installing Ollama", "busy"),
+    S.PULLING: ("Downloading model", "busy"),
+    S.READY: ("Ready", "ok"),
+    S.STOPPING: ("Stopping", "busy"),
+    S.ERROR: ("Error", "bad"),
+    S.RECLAIMED: ("Reclaimed by Colab", "bad"),
+    S.AUTH_EXPIRED: ("Signed out", "bad"),
+}
+
+E = html.escape
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def fmt_gb(n_bytes: float | None) -> str:
+    return "?" if n_bytes is None else f"{n_bytes / 1e9:.1f} GB"
+
+
+def _stat(label: str, value: str, title: str = "") -> str:
+    t = f' title="{E(title)}"' if title else ""
+    return f'<div class="cb-stat"{t}><span class="cb-label">{E(label)}</span><span class="cb-value">{value}</span></div>'
+
+
+def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> str:
+    label, cls = STATE_STYLE.get(snap.state, (str(snap.state), "off"))
+    detail = E(snap.detail) if snap.detail and snap.state is not S.READY else ""
+    running = snap.session_started is not None
+    grade = snap.extra.get("gpu_grade")
+    gpu = E(snap.gpu_name or snap.accelerator or "-")
+    if grade:
+        gpu += f' <span class="cb-dim">· {E(grade)}</span>'
+    m = snap.metrics
+    vram = f"{m.vram_used_gb:.1f} / {m.vram_total_gb:.0f} GB" if m and m.vram_total_gb else "-"
+    tok = f"{snap.last_tok_s:.1f} tok/s" if snap.last_tok_s else "-"
+    session = fmt_duration(snap.session_seconds) if snap.session_started else "-"
+    used = snap.extra.get("session_units")
+    used_s = "-" if not snap.session_started else (
+        f"{'~' if snap.extra.get('session_units_estimated') else ''}{used:.2f}")
+    bal = snap.balance
+    if bal and bal.units is not None:
+        balance = f"{bal.units:.1f}"
+        if bal.burn_per_hour and snap.session_started:
+            balance += f' <span class="cb-dim">({bal.units / bal.burn_per_hour:.0f} h left at {bal.burn_per_hour:g}/h)</span>'
+    elif bal and bal.burn_per_hour:
+        balance = f'<span class="cb-dim">unknown · ~{bal.burn_per_hour:g}/h</span>'
+    else:
+        balance = '<span class="cb-dim">unknown</span>'
+    idle = snap.extra.get("idle_seconds")
+    activity = ""
+    if snap.extra.get("in_flight"):
+        activity = f'<span class="cb-chip">{snap.extra["in_flight"]} request(s) running</span>'
+    elif snap.state is S.READY and idle is not None and idle > 60:
+        activity = f'<span class="cb-chip cb-dim">idle {fmt_duration(idle)}</span>'
+    auto = "" if auto_start else '<span class="cb-chip cb-dim">auto-start off</span>'
+    if snap.extra.get("simulated"):
+        auto += ('<span class="cb-chip cb-sim" title="No real GPU is used: replies are canned test text. '
+                 'Colab is off (--backend fake) or its parts failed to load: see API &amp; Logs.">simulated GPU</span>')
+    return (
+        f'<div class="cb-header cb-{cls}" role="status">'
+        f'<div class="cb-state"><span class="cb-dot" aria-hidden="true"></span>'
+        f'<span class="cb-state-label">{E(label)}</span>'
+        f'<span class="cb-detail">{detail}</span>{activity}{auto}</div>'
+        '<div class="cb-stats">'
+        # GPU figures only mean something while one runs: hidden when it's off, speed once measured.
+        + (_stat("GPU", gpu) if running else "") + (_stat("VRAM", vram) if running and m else "")
+        + (_stat("Speed", tok, "Last measured generation speed") if running and snap.last_tok_s else "")
+        + (_stat("Session", session) + _stat("Units used", used_s, "This session; ~ means estimated from the "
+                                             "hourly rate") if running else "")
+        + _stat("Balance", balance, "Compute units left on your Colab plan")
+        + _stat("Local API", f"<code>{E(proxy_url or 'starting...')}</code>")
+        + "</div></div>"
+    )
+
+
+# ---------------------------------------------------------------------------- models and GPUs
+
+def grade_meter(grade: int) -> str:
+    """Five short bars, ``grade`` of them filled: strength at a glance."""
+    bars = "".join(f'<i class="{"on" if i < grade else ""}"></i>' for i in range(GRADE_MAX))
+    return f'<span class="cb-meter" role="img" aria-label="Strength {grade} of {GRADE_MAX}">{bars}</span>'
+
+
+def gpu_choice_label(tier: GpuTier) -> str:
+    """Sidebar GPU list entry: 'L4 · Standard · ~3 units/h'."""
+    grade = f" · {tier.grade_label}" if tier.grade_label else ""
+    return f"{tier.display.removeprefix('NVIDIA ')}{grade} · ~{tier.units_per_hour:g} units/h"
+
+
+def variant_choices(ctrl: AppController) -> list[tuple[str, str]]:
+    """Guide 'Show models for' entries: ('A100-80 · Very strong', 'A100-80')."""
+    return [(f"{key} · {v.grade_label}" if v.grade_label else key, key) for key, _t, v in variant_columns(ctrl)]
+
+
+def context_label(n: int) -> str:
+    return f"{n // 1024}k"
+
+
+def preset_choices(ctrl: AppController, variant: GpuVariant | None,
+                   context: int = DEFAULT_CONTEXT) -> list[tuple[str, str]]:
+    """Dropdown entries (label, tag) for models that fit ``variant`` at ``context``."""
+    if variant is None:
+        return [(m.name, m.tag) for m in ctrl.catalog.models if not m.embedding]
+    out = []
+    for m in ctrl.catalog.presets_for(variant, context):
+        mc = m.max_context(variant, ctrl.catalog.reserve_mib)
+        size = f"{m.size_gb:.0f} GB" if m.size_gb else "?"
+        ctx = f" · {context_label(mc)} ctx" if mc else ""
+        out.append((f"{m.name} · {size}{ctx}", m.tag))
+    return out
+
+
+def variant_columns(ctrl: AppController) -> list[tuple[str, GpuTier, GpuVariant]]:
+    return [(tier.key_for(v), tier, v) for tier in ctrl.catalog.gpus.values() for v in tier.variants]
+
+
+def throughput_table(ctrl: AppController, context: int = DEFAULT_CONTEXT) -> tuple[list[str], list[list[Any]]]:
+    """Estimated (and measured) tok/s per model per card. '-' where the model doesn't fit."""
+    cols = variant_columns(ctrl)
+    measured = ctrl.store.best_measured()
+    headers = ["Model", "Size", *(k for k, _, _ in cols)]
+    rows = []
+    for m in ctrl.catalog.models:
+        if m.embedding:
+            continue
+        row: list[Any] = [m.name, f"{m.size_gb:.1f} GB" if m.size_gb else "?"]
+        for key, _tier, v in cols:
+            fit = m.fit(v, context, ctrl.catalog.reserve_mib)
+            if fit is None or fit.verdict is FitVerdict.OFFLOAD:
+                row.append("-")
+                continue
+            est = m.tok_s(v, ctrl.catalog.efficiency, ctrl.catalog.overhead_ms)
+            cell = f"{est[0]:.0f}-{est[1]:.0f}" if est else "?"
+            if (got := measured.get((m.tag, key))) is not None:
+                cell = f"{got:.1f} measured ({cell} est.)"
+            if fit.verdict is FitVerdict.TIGHT:
+                cell += " tight"
+            row.append(cell)
+        rows.append(row)
+    return headers, rows
+
+
+FIT_HEADERS = ["Model", "Tag", "Use", "Memory at {ctx}", "Fits?", "Est. tok/s"]
+
+
+def fit_table(ctrl: AppController, variant: GpuVariant, context: int) -> tuple[list[str], list[list[Any]]]:
+    headers = [h.replace("{ctx}", context_label(context)) for h in FIT_HEADERS]
+    rows = []
+    for m in ctrl.catalog.models:
+        if m.embedding or m.facts is None:
+            continue
+        fit = m.fit(variant, context, ctrl.catalog.reserve_mib)
+        mc = m.max_context(variant, ctrl.catalog.reserve_mib)
+        est = m.tok_s(variant, ctrl.catalog.efficiency, ctrl.catalog.overhead_ms)
+        verdict = {FitVerdict.FITS: "Yes", FitVerdict.TIGHT: "Tight",
+                   FitVerdict.OFFLOAD: "No (too big)"}[fit.verdict] if fit else "?"
+        if fit and fit.verdict is FitVerdict.OFFLOAD and mc:
+            verdict = f"Up to {context_label(mc)}"  # fits with a shorter context
+        rows.append([m.name, m.tag, m.use_case, fmt_gb(fit.need_bytes) if fit else "?", verdict,
+                     f"{est[0]:.0f}-{est[1]:.0f}" if est and fit and fit.verdict is not FitVerdict.OFFLOAD else "-"])
+    order = {"Yes": 0, "Tight": 1, "?": 3, "No (too big)": 4}
+    rows.sort(key=lambda r: (order.get(r[4], 2), -_num(r[5])))
+    return headers, rows
+
+
+def _num(cell: str) -> float:
+    try:
+        return float(str(cell).split("-")[0])
+    except ValueError:
+        return 0.0
+
+
+def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
+    snap_bal = ctrl.balance
+    running = ctrl.runtime.handle.accelerator if ctrl.runtime.handle else None
+    cards = []
+    for key, tier, v in variant_columns(ctrl):
+        live = running == tier.accelerator and snap_bal is not None and snap_bal.burn_per_hour
+        rate = snap_bal.burn_per_hour if live else tier.units_per_hour  # type: ignore[union-attr]
+        hours = ""
+        if snap_bal and snap_bal.units is not None and rate:
+            hours = f"<dt>Your balance</dt><dd>about {snap_bal.units / rate:.0f} h</dd>"
+        badge = ""
+        if eligible is not None and tier.accelerator not in eligible:
+            badge = '<span class="cb-chip cb-dim">not on your plan</span>'
+        elif running == tier.accelerator:
+            badge = '<span class="cb-chip cb-ok-chip">running</span>'
+        cards.append(
+            f'<div class="cb-card"><div class="cb-card-title" title="{E(v.gpu_name)}">{E(key)} {badge}</div>'
+            f'<div class="cb-grade">{grade_meter(v.grade)}<span>{E(v.grade_label)}</span></div>'
+            '<dl class="cb-card-facts">'
+            f"<dt>Memory</dt><dd>{v.vram_label}</dd><dt>Bandwidth</dt><dd>{v.bandwidth_gbs:,.0f} GB/s</dd>"
+            f"<dt>Cost</dt><dd>{rate:g} units/hour{' (live)' if live else ''}</dd>{hours}</dl>"
+            f'<div class="cb-note">{E(tier.notes)}</div></div>')
+    return f'<div class="cb-cards">{"".join(cards)}</div>'
+
+
+def fit_warning(ctrl: AppController, model: str | None, num_ctx: int | None) -> str:
+    """One line under the context picker: will this model + context fit the current card?"""
+    variant = ctrl.gpu_variant()
+    m = ctrl.catalog.model(model) if model else None
+    if not model or m is None or variant is None or not num_ctx:
+        return ""
+    fit = m.fit(variant, num_ctx, ctrl.catalog.reserve_mib)
+    if fit is None:
+        return ""
+    need, have = fmt_gb(fit.need_bytes), fmt_gb(fit.usable_bytes)
+    if fit.verdict is FitVerdict.OFFLOAD:
+        mc = m.max_context(variant, ctrl.catalog.reserve_mib)
+        hint = f" Use {context_label(mc)} or less." if mc else " Pick a smaller model or a bigger GPU."
+        return f"⚠ Needs {need} but {variant.gpu_name} has {have}: it would spill to CPU and be very slow.{hint}"
+    if fit.verdict is FitVerdict.TIGHT:
+        return f"Tight fit: needs {need} of {have} on {variant.gpu_name}."
+    return f"Fits: needs {need} of {have} on {variant.gpu_name}."
+
+
+CONTEXT_DROPDOWN = [(context_label(c), c) for c in CONTEXT_CHOICES]
+
+
+# ---------------------------------------------------------------------------- history
+
+SOURCE_NAMES = {"ui": "Dashboard"}
+
+
+def thread_choices(ctrl: AppController, search: str = "") -> list[tuple[str, int]]:
+    out = []
+    for t in ctrl.store.list_threads(search.strip()):
+        src = SOURCE_NAMES.get(t.source, t.source)
+        when = time.strftime("%d %b %H:%M", time.localtime(t.updated_at))
+        title = t.title if len(t.title) <= 34 else t.title[:33].rstrip() + "…"  # one line in the list
+        out.append((f"{title}\n{src} · {when}", t.id))  # second line styled as meta
+    return out
+
+
+def chat_messages(ctrl: AppController, thread_id: int | None) -> list[dict[str, Any]]:
+    """Stored messages in the Chatbot's format; thinking becomes a collapsed block."""
+    if thread_id is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for m in ctrl.store.messages(thread_id):
+        if m.role == "system":
+            continue
+        if m.thinking:
+            out.append({"role": "assistant", "content": m.thinking,
+                        "metadata": {"title": "Thinking", "status": "done"}})
+        if m.role in ("user", "assistant") and (m.content or not m.thinking):
+            out.append({"role": m.role, "content": m.content})
+    return out
+
+
+def requests_rows(ctrl: AppController, limit: int = 200) -> list[list[Any]]:
+    rows = []
+    for r in ctrl.store.recent_requests(limit):
+        rows.append([time.strftime("%H:%M:%S", time.localtime(r["at"])), r.get("client") or "",
+                     f'{r["method"]} {r["path"]}', r.get("model") or "", r.get("eval_count") or "",
+                     r.get("tok_per_s") or "", r.get("status") or "", r.get("error") or ""])
+    return rows
+
+
+REQUEST_HEADERS = ["Time", "Client", "Request", "Model", "Tokens", "tok/s", "Status", "Error"]
+
+
+# ---------------------------------------------------------------------------- client snippets
+
+def client_snippet(client: str, url: str, key: str | None, model: str) -> tuple[str, str]:
+    """(code, language) showing how to point ``client`` at the local API."""
+    k = key or "not-needed"
+    auth_curl = f' \\\n  -H "Authorization: Bearer {k}"' if key else ""
+    snippets = {
+        "Continue (VS Code)": (f"""# ~/.continue/config.yaml
+models:
+  - name: {model} (Colab)
+    provider: ollama
+    model: {model}
+    apiBase: {url}
+    requestOptions:
+      headers:
+        Authorization: Bearer {k}
+""", "yaml"),
+        "Cline / Roo Code": (f"""API Provider:  OpenAI Compatible
+Base URL:      {url}/v1
+API Key:       {k}
+Model ID:      {model}
+""", "markdown"),
+        "Open WebUI": (f"""Admin Settings > Connections > OpenAI API > Add connection
+  URL:   {url}/v1
+         (Open WebUI in Docker: {url.replace("127.0.0.1", "host.docker.internal")}/v1)
+  Key:   {k}
+  Model: {model}
+""", "markdown"),
+        "Python (openai)": (f"""from openai import OpenAI
+
+client = OpenAI(base_url="{url}/v1", api_key="{k}")
+stream = client.chat.completions.create(
+    model="{model}",
+    messages=[{{"role": "user", "content": "Hello!"}}],
+    stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+""", "python"),
+        "Python (ollama)": (f"""from ollama import Client
+
+client = Client(host="{url}", headers={{"Authorization": "Bearer {k}"}})
+for part in client.chat(model="{model}", messages=[{{"role": "user", "content": "Hello!"}}], stream=True):
+    print(part.message.content, end="", flush=True)
+""", "python"),
+        "curl": (f"""curl {url}/api/chat{auth_curl} \\
+  -d '{{"model": "{model}", "messages": [{{"role": "user", "content": "Hello!"}}]}}'
+""", "shell"),
+    }
+    return snippets.get(client, snippets["curl"])
+
+
+CLIENTS = ["Continue (VS Code)", "Cline / Roo Code", "Open WebUI", "Python (openai)", "Python (ollama)", "curl"]

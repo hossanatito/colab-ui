@@ -1,0 +1,133 @@
+"""Chat tab: history list, streaming chat with collapsible thinking, parameters."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import gradio as gr
+
+from ..catalog.fit import DEFAULT_CONTEXT
+from ..chat import SYSTEM_PRESETS, ChatOptions, stream_chat
+from ..config import data_dir
+from ..store.export import export_thread
+from . import views
+
+if TYPE_CHECKING:
+    from ..controller import AppController
+
+
+def build(ctrl: AppController, ui: SimpleNamespace) -> None:
+    with gr.Row(equal_height=False):
+        with gr.Column(scale=1, min_width=260):
+            ui.new_chat = gr.Button("New chat", size="md")
+            ui.search = gr.Textbox(placeholder="Search chats", show_label=False, container=False)
+            ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
+                                  elem_classes=["cb-list", "cb-threads"], type="value")
+            with gr.Row(visible=False) as ui.thread_actions:  # only with a chat open
+                ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80)
+                ui.export_chat = gr.DownloadButton("Export", size="sm", min_width=80)
+            with gr.Accordion("Parameters", open=False):
+                ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS), value="None")
+                ui.system = gr.Textbox(label="System prompt", lines=2, placeholder="Optional")
+                ui.think = gr.Checkbox(label="Show thinking (models that support it)", value=True)
+                ui.temperature = gr.Slider(label="Temperature", minimum=0, maximum=2, step=0.05, value=0.7)
+                ui.num_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
+                                         value=DEFAULT_CONTEXT)
+                ui.fit_note = gr.Markdown(views.fit_warning(ctrl, ctrl.settings.default_model, DEFAULT_CONTEXT),
+                                          elem_classes="cb-status")
+        with gr.Column(scale=4):
+            ui.chatbot = gr.Chatbot(height="calc(100vh - 350px)", min_height=320, show_label=False,
+                                    buttons=["copy", "copy_all"], layout="bubble", elem_classes="cb-chat",
+                                    placeholder="**Chat with your Colab GPU**\n\nThe GPU starts by itself when "
+                                                "you send a message. Pick a model in the sidebar.")
+            ui.chat_status = gr.Markdown("", elem_classes="cb-status")
+            ui.msg = gr.Textbox(placeholder="Message (Enter to send, Shift+Enter for a new line)", show_label=False,
+                                lines=1, max_lines=12,
+                                submit_btn=True, stop_btn=True, autofocus=True)
+    ui.thread_id = gr.State(None)
+
+
+def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
+    def refresh_threads(search: str = "", selected: int | None = None) -> Any:
+        return gr.update(choices=views.thread_choices(ctrl, search or ""), value=selected)
+
+    ui.search.change(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
+
+    def open_thread(tid: int | None) -> tuple[Any, Any, str]:
+        return views.chat_messages(ctrl, tid), tid, ""
+
+    ui.threads.input(open_thread, ui.threads, [ui.chatbot, ui.thread_id, ui.chat_status])
+    ui.new_chat.click(lambda q: ([], None, refresh_threads(q, None), ""), ui.search,
+                      [ui.chatbot, ui.thread_id, ui.threads, ui.chat_status])
+
+    def delete(tid: int | None, q: str) -> tuple[Any, Any, Any]:
+        if tid is None:
+            raise gr.Error("Open a chat first.")
+        ctrl.store.delete_thread(tid)
+        return [], None, refresh_threads(q, None)
+
+    ui.delete_chat.click(delete, [ui.thread_id, ui.search], [ui.chatbot, ui.thread_id, ui.threads])
+
+    def export(tid: int | None) -> Any:
+        if tid is None:
+            raise gr.Error("Open a chat first.")
+        return str(export_thread(ctrl.store, tid, data_dir() / "exports"))
+
+    ui.export_chat.click(export, ui.thread_id, ui.export_chat)
+
+    ui.thread_id.change(lambda tid: gr.update(visible=tid is not None), ui.thread_id, ui.thread_actions)
+
+    ui.preset.change(lambda p: SYSTEM_PRESETS.get(p, ""), ui.preset, ui.system)
+    for comp in (ui.num_ctx, ui.model):
+        comp.change(lambda m, c: views.fit_warning(ctrl, m, int(c) if c else None), [ui.model, ui.num_ctx],
+                    ui.fit_note)
+
+    async def send(text: str, history: list, tid: int | None, model: str, system: str, temperature: float,
+                   num_ctx: int, think: bool, search: str):
+        text = (text or "").strip()
+        if not text:
+            return
+        model = (model or ctrl.settings.default_model).strip()
+        history = [*history, {"role": "user", "content": text}]
+        yield history, tid, "", "", gr.update()
+        thinking_idx: int | None = None
+        answer_idx: int | None = None
+        status = ""
+        opts = ChatOptions(model, system or "", float(temperature), int(num_ctx) if num_ctx else None, bool(think))
+        async for ev in stream_chat(ctrl, tid, text, opts):
+            if ev.kind == "thread":
+                tid = ev.thread_id
+                continue
+            if ev.kind == "status":
+                status = ev.text
+            elif ev.kind == "thinking":
+                if thinking_idx is None:
+                    history.append({"role": "assistant", "content": "",
+                                    "metadata": {"title": "Thinking", "status": "pending"}})
+                    thinking_idx = len(history) - 1
+                history[thinking_idx]["content"] += ev.text
+                status = ""
+            elif ev.kind == "content":
+                if thinking_idx is not None:
+                    history[thinking_idx]["metadata"]["status"] = "done"
+                if answer_idx is None:
+                    history.append({"role": "assistant", "content": ""})
+                    answer_idx = len(history) - 1
+                history[answer_idx]["content"] += ev.text
+                status = ""
+            elif ev.kind == "done":
+                tok = ev.stats.get("tok_per_s")
+                status = f"{model} · {tok:.1f} tokens/s" if tok else model
+            elif ev.kind == "error":
+                status = f"⚠ {ev.text}"
+            yield history, tid, "", status, gr.update()
+        if thinking_idx is not None:
+            history[thinking_idx]["metadata"]["status"] = "done"
+        yield history, tid, "", status, refresh_threads(search, tid)
+
+    inputs = [ui.msg, ui.chatbot, ui.thread_id, ui.model, ui.system, ui.temperature, ui.num_ctx, ui.think,
+              ui.search]
+    outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads]
+    submit = ui.msg.submit(send, inputs, outputs)
+    ui.msg.stop(lambda tid, q: refresh_threads(q, tid), [ui.thread_id, ui.search], ui.threads, cancels=[submit])

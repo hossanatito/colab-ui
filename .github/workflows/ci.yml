@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check
+      - name: Test
+        run: uv run pytest -q
+      - name: Launcher and shortcut (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmd /c run_windows.bat --setup-only
+          if ($LASTEXITCODE -ne 0) { throw "run_windows.bat failed" }
+          .venv\Scripts\python.exe -m colab_bridge --version
+          $v = cmd /c run_windows.bat --console --version
+          if ($LASTEXITCODE -ne 0 -or "$v" -notmatch "gc-labs") { throw "--console did not pass its arguments on: $v" }
+          ./install_shortcut.ps1 -Destination $env:RUNNER_TEMP
+          if (-not (Test-Path "$env:RUNNER_TEMP\GC-Labs.lnk")) { throw "no shortcut" }

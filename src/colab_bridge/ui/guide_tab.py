@@ -1,0 +1,110 @@
+"""GPU & Model Guide: what each GPU costs, which models fit, how fast they run."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import gradio as gr
+
+from ..backends.base import BackendError
+from ..catalog.benchmark import speed_test
+from ..catalog.fit import DEFAULT_CONTEXT
+from . import views
+
+if TYPE_CHECKING:
+    from ..controller import AppController
+
+
+def _variant_by_key(ctrl: AppController, key: str):
+    for k, _tier, v in views.variant_columns(ctrl):
+        if k == key:
+            return v
+    return None
+
+
+def _default_key(ctrl: AppController) -> str:
+    v = ctrl.gpu_variant()
+    for k, _tier, var in views.variant_columns(ctrl):
+        if var == v:
+            return k
+    return views.variant_columns(ctrl)[0][0]
+
+
+def build(ctrl: AppController, ui: SimpleNamespace) -> None:
+    ui.guide_cards = gr.HTML(views.gpu_cards_html(ctrl, None))
+    with gr.Row():
+        ui.guide_gpu = gr.Radio(label="Show models for", choices=views.variant_choices(ctrl), value=_default_key(ctrl), scale=3,
+                                elem_classes="cb-seg")
+        ui.guide_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN, value=DEFAULT_CONTEXT,
+                                   scale=1)
+    headers, rows = views.fit_table(ctrl, _variant_by_key(ctrl, _default_key(ctrl)), DEFAULT_CONTEXT)
+    ui.guide_fit = gr.Dataframe(value=rows, headers=headers, interactive=False, wrap=True,
+                                label="Models (click a row to select it)", max_height=420, elem_classes=["cb-table", "cb-tags"],
+                                column_widths=["22%", "20%", "24%", "12%", "10%", "12%"])
+    ui.guide_selected = gr.State(None)
+    with gr.Row():
+        ui.guide_sel_md = gr.Markdown("No model selected.", elem_classes="cb-status")
+        ui.guide_load = gr.Button("Load selected model", variant="primary", size="md", scale=0, min_width=200)
+        ui.guide_speed = gr.Button("Run speed test", size="md", scale=0, min_width=160, visible=False)
+    ui.guide_speed_md = gr.Markdown("", elem_classes="cb-status")
+    with gr.Accordion("Speed on every GPU (tokens/second)", open=False):
+        gr.Markdown("Estimates come from each card's memory bandwidth and the model's size; real speed is "
+                    "usually within ±20%. Your own speed-test results replace them as you run tests. "
+                    "'-' means the model doesn't fit at 8k context.")
+        h2, r2 = views.throughput_table(ctrl)
+        ui.guide_speeds = gr.Dataframe(value=r2, headers=h2, interactive=False, wrap=True, elem_classes="cb-table")
+
+
+def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
+    def refresh(key: str, ctx: int) -> Any:
+        v = _variant_by_key(ctrl, key)
+        headers, rows = views.fit_table(ctrl, v, int(ctx)) if v else ([], [])
+        return gr.update(value=rows, headers=headers)
+
+    ui.guide_gpu.change(refresh, [ui.guide_gpu, ui.guide_ctx], ui.guide_fit)
+    ui.guide_ctx.change(refresh, [ui.guide_gpu, ui.guide_ctx], ui.guide_fit)
+
+    async def refresh_cards() -> tuple[str, Any]:
+        opts = await ctrl.accelerator_options()
+        eligible = {o.accelerator for o in opts if o.eligible} if opts else None
+        h2, r2 = views.throughput_table(ctrl)
+        return views.gpu_cards_html(ctrl, eligible), gr.update(value=r2, headers=h2)
+
+    ui.demo.load(refresh_cards, None, [ui.guide_cards, ui.guide_speeds])
+    ui.tab_guide.select(refresh_cards, None, [ui.guide_cards, ui.guide_speeds])
+
+    def select(evt: gr.SelectData, table: Any) -> tuple[str | None, str]:
+        row = evt.index[0] if isinstance(evt.index, (list, tuple)) else evt.index
+        try:
+            values = table.values.tolist() if hasattr(table, "values") else table
+            tag = values[row][1]
+            name = values[row][0]
+        except (IndexError, TypeError, KeyError):
+            return None, "No model selected."
+        return tag, f"Selected **{name}** (`{tag}`)"
+
+    ui.guide_fit.select(select, ui.guide_fit, [ui.guide_selected, ui.guide_sel_md])
+
+    def use_selected(tag: str | None) -> tuple[Any, Any]:
+        if not tag:
+            raise gr.Error("Click a model in the table first.")
+        return gr.update(value=tag), gr.Tabs(selected="chat")
+
+    ui.guide_load.click(use_selected, ui.guide_selected, [ui.model, ui.tabs]).then(
+        ui.load_model_fn, ui.model, ui.pull_status)
+
+    async def run_speed(tag: str | None, model: str):
+        tag = tag or model
+        if not ctrl.runtime.ready:
+            raise gr.Error("Start the GPU and load the model first.")
+        yield f"Testing **{tag}** for 10 seconds..."
+        try:
+            result = await speed_test(ctrl, tag)
+        except BackendError as exc:
+            yield f"⚠ {exc}"
+            return
+        yield result.summary()
+
+    ui.guide_speed.click(run_speed, [ui.guide_selected, ui.model], ui.guide_speed_md).then(
+        refresh_cards, None, [ui.guide_cards, ui.guide_speeds])

@@ -1,0 +1,534 @@
+{
+  "schema": 1,
+  "notes": "Curated fields (tag, name, use_case, why, params, curated_capabilities) are hand-edited. 'facts', 'capabilities' and 'verified_at' are written by scripts/refresh_catalog.py from the Ollama registry; don't edit them by hand.",
+  "models": [
+    {
+      "tag": "qwen3.6:27b",
+      "name": "Qwen 3.6 27B",
+      "use_case": "All-round",
+      "total_params_b": 27,
+      "active_params_b": 27,
+      "why": "Strong general and coding model; hybrid attention keeps long context cheap on a 24 GB card.",
+      "facts": {
+        "size_bytes": 17769065248,
+        "architecture": "qwen35",
+        "n_layers": 65,
+        "context_max": 262144,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            16,
+            4,
+            256,
+            256,
+            0
+          ]
+        ],
+        "min_ollama": "0.30.0",
+        "projector_bytes": 931145568
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking",
+        "vision"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools",
+        "thinking"
+      ]
+    },
+    {
+      "tag": "qwen3-coder:30b",
+      "name": "Qwen3-Coder 30B-A3B",
+      "use_case": "Fast code",
+      "total_params_b": 30.5,
+      "active_params_b": 3.3,
+      "why": "Mixture-of-experts with ~3B active parameters: very fast autocomplete and agentic coding.",
+      "facts": {
+        "size_bytes": 18556688736,
+        "architecture": "qwen3moe",
+        "n_layers": 48,
+        "context_max": 262144,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            48,
+            4,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools"
+      ]
+    },
+    {
+      "tag": "gemma4:26b",
+      "name": "Gemma 4 26B (MoE)",
+      "use_case": "Multimodal",
+      "total_params_b": 26,
+      "active_params_b": 4,
+      "why": "Fast mixture-of-experts with image input; sliding-window attention makes long context nearly free.",
+      "facts": {
+        "size_bytes": 18269247200,
+        "architecture": "gemma4",
+        "n_layers": 30,
+        "context_max": 262144,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            5,
+            2,
+            512,
+            512,
+            0
+          ],
+          [
+            25,
+            8,
+            256,
+            256,
+            1024
+          ]
+        ],
+        "min_ollama": "0.30.9",
+        "projector_bytes": 1194828128
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "vision"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools"
+      ]
+    },
+    {
+      "tag": "gemma4:31b",
+      "name": "Gemma 4 31B",
+      "use_case": "Quality writing",
+      "total_params_b": 31,
+      "active_params_b": 31,
+      "why": "Dense Gemma 4: slower but higher quality than the 26B MoE.",
+      "facts": {
+        "size_bytes": 19870759488,
+        "architecture": "gemma4",
+        "n_layers": 60,
+        "context_max": 262144,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            10,
+            4,
+            512,
+            512,
+            0
+          ],
+          [
+            50,
+            16,
+            256,
+            256,
+            1024
+          ]
+        ],
+        "min_ollama": "0.30.9",
+        "projector_bytes": 1200726368
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "vision"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools"
+      ]
+    },
+    {
+      "tag": "devstral:24b",
+      "name": "Devstral 24B",
+      "use_case": "Agentic coding",
+      "total_params_b": 24,
+      "active_params_b": 24,
+      "why": "Tuned for tool-using coding agents (Cline, Continue agent mode).",
+      "facts": {
+        "size_bytes": 14333909728,
+        "architecture": "llama",
+        "n_layers": 40,
+        "context_max": 131072,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            40,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "deepseek-r1:32b",
+      "name": "DeepSeek-R1 Distill 32B",
+      "use_case": "Reasoning",
+      "total_params_b": 32,
+      "active_params_b": 32,
+      "why": "Long chain-of-thought reasoning; slow but thorough.",
+      "facts": {
+        "size_bytes": 19851335552,
+        "architecture": "qwen2",
+        "n_layers": 64,
+        "context_max": 131072,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            64,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "gpt-oss:20b",
+      "name": "GPT-OSS 20B",
+      "use_case": "Fast reasoning",
+      "total_params_b": 21,
+      "active_params_b": 3.6,
+      "why": "Small MoE with adjustable reasoning effort; fits easily on any GPU.",
+      "facts": {
+        "size_bytes": 13793422816,
+        "architecture": "gpt-oss",
+        "n_layers": 24,
+        "context_max": 131072,
+        "file_type": "4",
+        "kv_groups": [
+          [
+            12,
+            8,
+            64,
+            64,
+            0
+          ],
+          [
+            12,
+            8,
+            64,
+            64,
+            128
+          ]
+        ],
+        "min_ollama": "0.30.0",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "qwen3:8b",
+      "name": "Qwen3 8B",
+      "use_case": "Light & fast",
+      "total_params_b": 8,
+      "active_params_b": 8,
+      "why": "Quick answers and a good fit for the cheaper T4.",
+      "facts": {
+        "size_bytes": 5225374496,
+        "architecture": "qwen3",
+        "n_layers": 36,
+        "context_max": 40960,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            36,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "qwen3.6:27b-q8_0",
+      "name": "Qwen 3.6 27B (8-bit)",
+      "use_case": "All-round, higher precision",
+      "total_params_b": 27,
+      "active_params_b": 27,
+      "why": "Same model at 8-bit for slightly better quality; needs a 40 GB+ card.",
+      "facts": {
+        "size_bytes": 29978229184,
+        "architecture": "qwen35",
+        "n_layers": 65,
+        "context_max": 262144,
+        "file_type": "7",
+        "kv_groups": [
+          [
+            16,
+            4,
+            256,
+            256,
+            0
+          ]
+        ],
+        "min_ollama": "0.30.0",
+        "projector_bytes": 931145984
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking",
+        "vision"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools",
+        "thinking"
+      ]
+    },
+    {
+      "tag": "llama3.3:70b",
+      "name": "Llama 3.3 70B",
+      "use_case": "Large dense",
+      "total_params_b": 70,
+      "active_params_b": 70,
+      "why": "Classic 70B generalist. Needs 80 GB+: it does not fit a 40 GB A100.",
+      "facts": {
+        "size_bytes": 42520398528,
+        "architecture": "llama",
+        "n_layers": 80,
+        "context_max": 131072,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            80,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "deepseek-r1:70b",
+      "name": "DeepSeek-R1 Distill 70B",
+      "use_case": "Large reasoning",
+      "total_params_b": 70,
+      "active_params_b": 70,
+      "why": "Bigger reasoning model. Needs 80 GB+: it does not fit a 40 GB A100.",
+      "facts": {
+        "size_bytes": 42520395616,
+        "architecture": "llama",
+        "n_layers": 80,
+        "context_max": 131072,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            80,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "gpt-oss:120b",
+      "name": "GPT-OSS 120B",
+      "use_case": "Large fast reasoning",
+      "total_params_b": 117,
+      "active_params_b": 5.1,
+      "why": "MoE with ~5B active parameters: big-model quality at small-model speed on 80 GB+ cards.",
+      "facts": {
+        "size_bytes": 65369800832,
+        "architecture": "gpt-oss",
+        "n_layers": 36,
+        "context_max": 131072,
+        "file_type": "4",
+        "kv_groups": [
+          [
+            18,
+            8,
+            64,
+            64,
+            0
+          ],
+          [
+            18,
+            8,
+            64,
+            64,
+            128
+          ]
+        ],
+        "min_ollama": "0.30.0",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16"
+    },
+    {
+      "tag": "llama4:16x17b",
+      "name": "Llama 4 Scout",
+      "use_case": "Large multimodal",
+      "total_params_b": 109,
+      "active_params_b": 17,
+      "why": "109B MoE with image input; 80 GB+ cards only.",
+      "facts": {
+        "size_bytes": 67436800960,
+        "architecture": "llama4",
+        "n_layers": 48,
+        "context_max": 10485760,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            48,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "vision"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "vision"
+      ]
+    },
+    {
+      "tag": "qwen3.5:122b",
+      "name": "Qwen 3.5 122B",
+      "use_case": "Largest",
+      "total_params_b": 122,
+      "active_params_b": 10,
+      "why": "81 GB download: comfortable only on the 96 GB G4; a very tight fit on 80 GB cards.",
+      "facts": {
+        "size_bytes": 81370024480,
+        "architecture": "qwen35moe",
+        "n_layers": 48,
+        "context_max": 262144,
+        "file_type": "15",
+        "kv_groups": [
+          [
+            12,
+            2,
+            256,
+            256,
+            0
+          ]
+        ],
+        "min_ollama": "0.17.1",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "verified_at": "2026-12-16",
+      "curated_capabilities": [
+        "tools",
+        "thinking"
+      ]
+    },
+    {
+      "tag": "qwen3-embedding:0.6b",
+      "name": "Qwen3 Embedding 0.6B",
+      "use_case": "Embeddings (RAG)",
+      "total_params_b": 0.6,
+      "active_params_b": 0.6,
+      "embedding": true,
+      "why": "Small, strong embedding model for retrieval in Continue / AnythingLLM.",
+      "facts": {
+        "size_bytes": 639150592,
+        "architecture": "qwen3",
+        "n_layers": 28,
+        "context_max": 32768,
+        "file_type": "7",
+        "kv_groups": [
+          [
+            28,
+            8,
+            128,
+            128,
+            0
+          ]
+        ],
+        "min_ollama": "",
+        "projector_bytes": 0
+      },
+      "capabilities": [
+        "embedding"
+      ],
+      "verified_at": "2026-12-16"
+    }
+  ]
+}
