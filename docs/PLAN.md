@@ -1,6 +1,6 @@
 # Colab-Ollama Bridge — Implementation Plan
 
-**Status:** Draft for approval · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
+**Status:** Phase 1 done · Phase 0 spike ready to run (`spikes/README.md`) · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
 **Repo layout:** the app lives at the root of this repository.
 
 ---
@@ -23,6 +23,7 @@
 Corrections taken from the review (they override the PRD):
 - **Compute-unit burn:** use the live rate and balance from Colab's `/tun/m/ccu-info`, not hard-coded numbers. Static values (L4 ≈3, G4 ≈7–9, A100 ≈10–13, H100 ≈18 units/hr) are only a fallback.
 - **70B models:** these require a card with 80 GB or more (A100-80, H100, G4). A100-40 no longer lists them.
+- **Model memory is read, not guessed** (found in Phase 1): exact download sizes and per-layer attention layouts come from the Ollama registry's GGUF headers. Newer models (Qwen 3.5/3.6 hybrid attention, Gemma 4 sliding window) need far less memory per token of context than older ones, so `qwen3.6:27b` runs at 64k context on an L4. `qwen3.5:122b` is 81 GB: comfortable only on the 96 GB G4.
 - **Proxying:** forward every path. This covers `/api/embed`, `/api/version`, `/api/ps`, `/api/pull`, `/v1/embeddings` and `HEAD /`. Ollama's native endpoints stream NDJSON and the `/v1/*` endpoints stream SSE; both pass through unbuffered.
 - **Thinking mode:** use Ollama's `think` parameter and the `message.thinking` field. Parsing `<think>` tags is only a fallback.
 - **Keep-alive:** `ollama serve` runs inside a long-running ("busy") kernel cell, which stops Colab from reclaiming an idle runtime. The dead-man's switch (D6) then protects the budget if the desktop disappears.
@@ -130,10 +131,10 @@ Phase 5 (end-to-end acceptance, user-run)
 |---|---|---|
 | **1A Skeleton** | `pyproject.toml` (Gradio 6, FastAPI, uvicorn, httpx, fastcolab, keyring, pystray, pywin32, asyncssh), uv lock, ruff, pytest, GitHub Actions CI on `windows-latest`, `config.py` (settings stored as JSON in `%APPDATA%`), structured logging to a rotating file, single-instance lock | `uv run pytest` is green on Windows CI |
 | **1B Contracts** | `Backend` protocol (`provision`, `status`, `endpoint`, `exec`, `heartbeat`, `metrics`, `delete`, `list_orphans`), the `RuntimeState` state machine, the `AppController` facade and event bus, `FakeBackend`, `LocalOllamaBackend` | The state-machine tests pass and the FakeBackend streams tokens |
-| **1C Catalog** | `models.json` (tag, family, params, quant, size_gb, min_vram, use-case, notes), `gpus.json` (VRAM, bandwidth, fallback burn rate), VRAM-fit calculator (weights + KV cache for `num_ctx` with a q8 KV cache + overhead), tag existence check against the Ollama registry | The fit calculator agrees with known cases (e.g. a 27B model at 64k context does not fit 24 GB) |
+| **1C Catalog** | `models.json` (tag, family, params, quant, size_gb, min_vram, use-case, notes), `gpus.json` (VRAM, bandwidth, fallback burn rate), VRAM-fit calculator (weights + KV cache for `num_ctx` with a q8 KV cache + overhead), tag existence check against the Ollama registry | The fit calculator agrees with known cases (e.g. `deepseek-r1:32b` fits 24 GB at 8k context but not at 64k) |
 | **1D Store** | SQLite schema (`threads`, `messages`, `requests_log`, `benchmarks`, `runtime_sessions`), migrations, search, Markdown export | CRUD, search and export tests pass |
 
-The catalog tags (qwen3.6, gemma4 and others from the PRD) are checked against ollama.com during 1C. Stale tags are replaced, not shipped.
+The catalog tags (qwen3.6, gemma4 and others from the PRD) are checked against the Ollama registry by `scripts/refresh_catalog.py`, which fails on any missing tag. All 15 tags in the catalog exist as of 2026-12-16.
 
 ---
 

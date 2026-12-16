@@ -50,3 +50,8 @@ src = ["src", "tests", "spikes"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# One-shot interactive CLI: blocking input() and small file writes inside async code are intended.
+"spikes/*" = ["ASYNC109", "ASYNC240", "ASYNC250"]
+"scripts/*" = ["ASYNC240"]
