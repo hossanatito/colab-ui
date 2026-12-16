@@ -43,7 +43,7 @@ records each retry in the report.
 ## Open (run 3)
 
 The test model thinks before answering, and run 1 counted only answer text, so it never saw tokens
-arrive. Run 1 also didn't time the tunnel apart from the model load. Run 2 adds:
+arrive. Run 1 also didn't time the tunnel apart from the model load. Run 3 adds:
 the time to the first response through the tunnel, the time to response headers, Ollama's own load
 and generation times, thinking tokens counted as tokens, and a second (warm) request, so it can
 tell whether the SSH tunnel streams token by token or buffers.
