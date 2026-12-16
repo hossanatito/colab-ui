@@ -78,7 +78,9 @@ class WakeController:
         self.check(client, from_ui=from_ui)
         log.info("Waking the GPU for a request from %s", client)
         self.ctrl.bus.publish("wake", client=client, model=model)
-        self.ctrl.bus.publish("toast", level="info", text=f"GPU starting because {client} sent a request")
+        text = ("Starting the GPU (usually 2-4 minutes)..." if from_ui
+                else f"GPU starting because {client} sent a request")
+        self.ctrl.bus.publish("toast", level="info", text=text)
         self._task = asyncio.create_task(self._start(model), name="wake-start")
         self._task.add_done_callback(lambda _t: self._changed.set())
 

@@ -1,8 +1,7 @@
-"""Run the bridge without the dashboard: local API + protections only.
+"""Run the app: local API, protections and (unless headless) the dashboard.
 
-This is the Phase 2 integration checkpoint, and stays useful afterwards for
-servers and debugging: ``uv run colab-bridge --headless [--backend local]``.
-Ctrl+C releases the GPU before exiting.
+``uv run colab-bridge`` opens the dashboard; ``--headless`` runs only the
+local API. Either way Ctrl+C (or closing the console) releases the GPU first.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ import asyncio
 import contextlib
 import logging
 import signal
+import webbrowser
 
 from .config import Settings
 from .controller import AppController
@@ -43,9 +43,11 @@ async def release_crashed_runtime(ctrl: AppController) -> None:
                     "it was not started by this app, so it is left alone.", rid)
 
 
-async def run_headless(settings: Settings, *, start_gpu: bool = False) -> None:
+async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
+              open_browser: bool | None = None) -> None:
     ctrl = AppController(settings)
     proxy = ProxyServer(ctrl)
+    dashboard = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -55,6 +57,15 @@ async def run_headless(settings: Settings, *, start_gpu: bool = False) -> None:
         await release_crashed_runtime(ctrl)
         await ctrl.start()
         url = await proxy.start()
+        ctrl.proxy_url, ctrl.proxy_note = url, proxy.conflict
+        if ui:
+            from .ui.app import UIServer
+
+            dashboard = UIServer(ctrl)
+            ui_url = await dashboard.start()
+            print(f"Dashboard:  {ui_url}")
+            if settings.open_browser_on_start if open_browser is None else open_browser:
+                webbrowser.open(ui_url)
         print(f"Local API:  {url}        (OpenAI-compatible: {url}/v1)")
         if settings.require_api_key:
             print(f"API key:    {ctrl.api_key}")
@@ -70,21 +81,25 @@ async def run_headless(settings: Settings, *, start_gpu: bool = False) -> None:
         await stop.wait()
     finally:
         print("Shutting down: releasing the GPU...")
+        await ctrl.aclose()  # GPU first: it's the part that costs money
+        if dashboard is not None:
+            await dashboard.stop()
         await proxy.stop()
-        await ctrl.aclose()
 
 
-def main(settings: Settings, *, start_gpu: bool = False) -> int:
+def main(settings: Settings, *, ui: bool = True, start_gpu: bool = False, open_browser: bool | None = None) -> int:
     lock = SingleInstance()
     try:
-        lock.acquire({"mode": "headless"})
+        lock.acquire({"mode": "dashboard" if ui else "headless", "ui_port": settings.ui_port})
     except AlreadyRunning as exc:
         print(f"Colab-Ollama Bridge is already running (pid {exc.info.get('pid', '?')}).")
+        if ui and exc.info.get("ui_port"):
+            webbrowser.open(f"http://127.0.0.1:{exc.info['ui_port']}/")
         return 1
     try:
-        asyncio.run(run_headless(settings, start_gpu=start_gpu))
+        asyncio.run(run(settings, ui=ui, start_gpu=start_gpu, open_browser=open_browser))
     except KeyboardInterrupt:
-        pass  # Windows: Ctrl+C arrives as KeyboardInterrupt; run_headless's finally already cleaned up
+        pass  # Windows: Ctrl+C arrives as KeyboardInterrupt; run()'s finally already cleaned up
     finally:
         lock.release()
     return 0

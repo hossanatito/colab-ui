@@ -15,7 +15,16 @@ uv run pytest      # unit tests (no Google account or GPU needed)
 uv run ruff check  # lint
 ```
 
-### Headless mode (local API only, no dashboard yet)
+### Run it
+
+```sh
+uv run colab-bridge --backend fake    # dashboard on http://127.0.0.1:7860 with a simulated GPU
+uv run colab-bridge                    # the real thing (needs the Colab backend, Phase 2A, and the Setup tab)
+```
+
+The dashboard opens in your browser. Ctrl+C releases the GPU and exits.
+
+### Headless mode (local API only)
 
 ```sh
 uv run colab-bridge --headless --backend fake    # simulated GPU, for trying clients

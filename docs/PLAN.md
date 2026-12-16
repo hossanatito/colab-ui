@@ -1,6 +1,6 @@
 # Colab-Ollama Bridge — Implementation Plan
 
-**Status:** Phase 1 done · Phase 2B (proxy) and 2C (guardians) done · Phase 0 spike ready to run (`spikes/README.md`); 2A waits on its report · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
+**Status:** Phases 1, 2B, 2C and 3 done · Phase 0 spike ready to run (`spikes/README.md`); 2A (the real Colab backend) waits on its report · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
 **Repo layout:** the app lives at the root of this repository.
 
 ---
@@ -168,6 +168,16 @@ Integration checkpoint at the end of Phase 2: run everything headless against `L
 | **3D API & Logs tab + Setup Wizard** | Request log (time, client, path, model, tokens, tok/s, status); runtime and Ollama log tail; client config snippets (Continue, Cline, Open WebUI, Python `openai`, `curl`) with the API key filled in; **Setup Wizard** (§3.1) shown on first run or when credentials are invalid |
 
 ---
+
+Built (Phase 3), and where it differs from the table above:
+- **One model box:** the preset list and the custom tag are a single dropdown that also accepts typing.
+- **Header refresh:** every 5 s. Notifications (idle warning, auto-start, budget) appear as toasts on the next refresh.
+- **Chat:** a model missing from the GPU is downloaded on first use. If a model doesn't support thinking, the chat retries without it. A reply stopped half-way is still saved.
+- **Speed test:** A100 results are filed as A100-40 or A100-80, depending on the card Colab assigned.
+- **Setup tab:** opens first when the Colab backend has no approved credential. It uses a fake `gcloud` runner in tests; the real run is on the user's PC.
+- **Open WebUI in Docker:** the proxy accepts the Host `host.docker.internal`. This fixed name isn't a DNS-rebinding risk. There's a field for allowed browser origins.
+- **No phoning home:** Gradio analytics and Hugging Face telemetry are off, and fonts are local, so the dashboard makes no outside requests.
+- **Not built:** the "keep-alive" toggle. The heartbeat always runs, because the dead-man's switch depends on it.
 
 ### Phase 4 — Windows integration and polish · *parallel*
 

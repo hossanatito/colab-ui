@@ -519,7 +519,7 @@ class ProxyServer:
         sock = await self._bind()
         self.port = sock.getsockname()[1]
         config = uvicorn.Config(self.proxy.app, log_level="warning", lifespan="off", access_log=False,
-                                timeout_keep_alive=30)
+                                timeout_keep_alive=30, timeout_graceful_shutdown=5)
         self._server = _EmbeddedServer(config)
         self._task = asyncio.create_task(self._server.serve(sockets=[sock]), name="proxy-server")
         for _ in range(500):

@@ -8,16 +8,19 @@ are built on top of it and only call :meth:`snapshot` and the action methods.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
 from .auth.secrets import SecretStore
-from .backends.base import Backend, BackendError, Balance, GpuMetrics
+from .backends.base import AcceleratorOption, Backend, BackendError, Balance, GpuMetrics
 from .backends.fake import FakeBackend
 from .backends.local import LocalOllamaBackend
-from .catalog.catalog import Catalog, default_catalog
+from .catalog.catalog import Catalog, GpuVariant, default_catalog
 from .config import BackendKind, Settings
 from .events import EventBus
 from .guardians import Guardians
@@ -91,6 +94,10 @@ class AppController:
         self.guardians = Guardians(self)
         self.wake = WakeController(self)
         self._api_key: str | None = None
+        self._accelerators: list[AcceleratorOption] | None = None
+        self._start_task: asyncio.Task[None] | None = None
+        self.proxy_url: str | None = None  # set once the local API is listening
+        self.proxy_note: str | None = None  # e.g. "port 11434 was taken"
 
     # ------------------------------------------------------------ reads
     @property
@@ -114,7 +121,55 @@ class AppController:
                         extra={"session_units": used, "session_units_estimated": estimated,
                                "in_flight": self.activity.in_flight, "idle_seconds": self.activity.idle_seconds()})
 
+    async def accelerator_options(self, refresh: bool = False) -> list[AcceleratorOption]:
+        """GPU types the account can use (cached; refresh after signing in)."""
+        if self._accelerators is None or refresh:
+            try:
+                self._accelerators = await self.backend.accelerators()
+            except BackendError as exc:
+                log.warning("Could not list accelerators: %s", exc)
+                return []
+        return self._accelerators
+
+    def gpu_variant(self, accelerator: str | None = None) -> GpuVariant | None:
+        """The card to plan for: the one running now, else the chosen (or first preferred) tier."""
+        h = self.runtime.handle
+        if h is not None and (tier := self.catalog.gpu(h.accelerator)):
+            return tier.variant_for(h.gpu_name)
+        choice = (accelerator or self.settings.accelerator).upper()
+        if choice == "AUTO":
+            choice = next((a for a in self.settings.auto_preference if self.catalog.gpu(a)), "L4")
+        tier = self.catalog.gpu(choice)
+        return tier.smallest if tier else None
+
+    async def installed_models(self) -> list[str]:
+        if not self.runtime.ready:
+            return []
+        try:
+            async with self.runtime.client(timeout=10) as c:
+                r = await c.get("/api/tags")
+                r.raise_for_status()
+                return sorted(m["name"] for m in r.json().get("models", []))
+        except Exception as exc:
+            log.debug("Could not list installed models: %s", exc)
+            return []
+
     # ------------------------------------------------------------ actions
+    def update_settings(self, **changes: Any) -> Settings:
+        """Validate, apply in place (everyone holds this same object) and save."""
+        merged = Settings.model_validate({**self.settings.model_dump(), **changes})
+        for key in changes:
+            setattr(self.settings, key, getattr(merged, key))
+        self.settings.save()
+        self.bus.publish("settings", changed=sorted(changes))
+        return self.settings
+
+    async def pull_model(self, tag: str) -> AsyncIterator[dict[str, Any]]:
+        """Download ``tag`` onto the running GPU, yielding Ollama's progress messages."""
+        with self.activity.active():
+            async for progress in self.runtime.pull(tag):
+                yield progress
+
     async def start(self) -> None:
         """App start-up: background protections, and the first balance read."""
         self.guardians.start()
@@ -134,6 +189,29 @@ class AppController:
                 self.budget.on_started(h.runtime_id, h.accelerator, h.gpu_name, at=h.created_at or None)
             self.activity.touch()
 
+    def launch_start(self, accelerator: str | None = None, model: str | None = None) -> None:
+        """Start in the background (the dashboard follows progress in the status bar).
+
+        Budget refusals are raised here, at once, so the button can say why.
+        """
+        if self.runtime.handle is not None or self.runtime.state.is_busy:
+            return
+        if reason := self.budget.start_refusal(self.balance):
+            raise BudgetRefused(reason)
+        if self._start_task is not None and not self._start_task.done():
+            return
+
+        async def run() -> None:
+            try:
+                await self.start_runtime(accelerator, model)
+            except BackendError as exc:
+                log.warning("Start failed: %s", exc)
+                self.bus.publish("toast", level="warning", text=f"The GPU didn't start: {exc}")
+            except Exception:
+                log.exception("Start failed")
+
+        self._start_task = asyncio.get_running_loop().create_task(run(), name="ui-start")
+
     async def stop_runtime(self, reason: str = "user") -> None:
         had_runtime = self.runtime.handle is not None
         await self.runtime.stop(reason)
@@ -144,6 +222,11 @@ class AppController:
     async def aclose(self) -> None:
         """Shutdown path: release the GPU first (it's the thing that costs money), then the rest."""
         try:
+            if self._start_task is not None and not self._start_task.done():
+                self.runtime.cancel_start()
+                self._start_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self._start_task
             await self.wake.aclose()
             await self.guardians.stop()
             if self.runtime.handle is not None:

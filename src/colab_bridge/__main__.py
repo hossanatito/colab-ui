@@ -1,7 +1,7 @@
 """Entry point: ``uv run colab-bridge`` (or ``python -m colab_bridge``).
 
-``--headless`` runs the local API and the protections without the dashboard
-(the dashboard and tray arrive in Phases 3-4).
+Starts the dashboard (http://127.0.0.1:7860) and the local API
+(http://127.0.0.1:11434). ``--headless`` runs only the local API.
 """
 
 from __future__ import annotations
@@ -33,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="run the local API and protections without the dashboard")
     parser.add_argument("--backend", choices=[b.value for b in BackendKind],
                         help="override the backend for this run (colab, local, fake)")
-    parser.add_argument("--start", action="store_true", help="with --headless: start the GPU right away")
+    parser.add_argument("--start", action="store_true", help="start the GPU right away")
+    parser.add_argument("--no-browser", action="store_true", help="don't open the dashboard in a browser")
     args = parser.parse_args(argv)
 
     if args.where:
@@ -45,15 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings.load()
     if args.backend:
         settings.backend = BackendKind(args.backend)
-    if args.headless:
-        from .headless import main as headless_main
-        from .logging_setup import setup_logging
+    from .logging_setup import setup_logging
+    from .runner import main as run_main
 
-        setup_logging()
-        return headless_main(settings, start_gpu=args.start)
-    print(f"Colab-Ollama Bridge {__version__}: backend={settings.backend}, data in {data_dir()}")
-    print("The dashboard arrives in Phase 3. For now: --headless (local API), --catalog, --where.")
-    return 0
+    setup_logging()
+    return run_main(settings, ui=not args.headless, start_gpu=args.start,
+                    open_browser=False if args.no_browser else None)
 
 
 if __name__ == "__main__":

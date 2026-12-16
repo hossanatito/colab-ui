@@ -30,6 +30,7 @@ class FakeOllama:
         self.models: set[str] = set(models or [])
         self.loaded: str | None = None
         self.requests: list[tuple[str, str]] = []  # (method, path) log for assertions
+        self.last_chat: dict[str, Any] | None = None  # body of the latest /api/chat request
         self.app = self._build()
 
     # ------------------------------------------------------------ helpers
@@ -137,6 +138,7 @@ class FakeOllama:
         @app.post("/api/chat")
         async def chat(request: Request) -> Response:
             body = await request.json()
+            fake.last_chat = body
             model = body.get("model", "")
             if err := fake._missing(model):
                 return err

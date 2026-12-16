@@ -1,5 +1,5 @@
 from colab_bridge.backends.fake import FakeBackend
-from colab_bridge.headless import release_crashed_runtime
+from colab_bridge.runner import release_crashed_runtime
 
 
 async def test_runtime_left_by_a_crash_is_released_others_left_alone(make_ctrl):

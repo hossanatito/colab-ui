@@ -22,6 +22,9 @@ from ..auth.secrets import SecretStore
 API_KEY_NAME = "proxy-api-key"
 KEY_PREFIX = "cob_"
 LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+# Docker Desktop's fixed name for "this PC" (how Open WebUI in a container reaches us). Not a DNS-rebinding
+# risk: rebinding needs a domain the attacker controls, and this name never resolves through public DNS.
+PROXY_HOST_NAMES = LOOPBACK_NAMES | {"host.docker.internal"}
 # Paths answered without a key: plain liveness probes that reveal nothing.
 OPEN_PATHS = frozenset({"/"})
 
@@ -75,7 +78,7 @@ class AccessPolicy:
 
     def check(self, *, method: str, path: str, host: str | None, origin: str | None,
               authorization: str | None, x_api_key: str | None) -> Denied | None:
-        if host_name(host) not in LOOPBACK_NAMES:
+        if host_name(host) not in PROXY_HOST_NAMES:
             return Denied(403, "Requests must be addressed to localhost")
         if not self.origin_allowed(origin):
             return Denied(403, f"Origin {origin!r} is not allowed. Add it under Settings > Allowed origins "

@@ -77,3 +77,8 @@ def test_key_can_be_turned_off():
     p = AccessPolicy(api_key=KEY, require_key=False, allowed_origins=[])
     assert check(p) is None
     assert check(p, host="evil.example").status == 403  # host check stays on
+
+
+def test_docker_desktop_host_name_allowed():
+    p = AccessPolicy(api_key=KEY, require_key=True, allowed_origins=[])
+    assert check(p, host="host.docker.internal:11434", auth=f"Bearer {KEY}") is None

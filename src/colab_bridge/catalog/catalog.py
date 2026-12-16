@@ -23,6 +23,11 @@ class GpuVariant:
     def vram_gb(self) -> float:
         return self.vram_mib * (1 << 20) / 1e9
 
+    @property
+    def vram_label(self) -> str:
+        """Memory as people quote it: '40 GB' for an A100-40 (binary units, like nvidia-smi)."""
+        return f"{self.vram_mib / 1024:.0f} GB"
+
 
 @dataclass(frozen=True)
 class GpuTier:
@@ -48,6 +53,12 @@ class GpuTier:
                 if tail.endswith("gb") and tail in gpu_name.lower():
                     return v
         return self.smallest
+
+    def key_for(self, variant: GpuVariant) -> str:
+        """Column key: 'L4', or 'A100-40' / 'A100-80' when the tier has several memory sizes."""
+        if len(self.variants) < 2:
+            return self.accelerator
+        return f"{self.accelerator}-{variant.vram_mib // 1024}"
 
     def hours_for(self, units: float, units_per_hour: float | None = None) -> float:
         rate = units_per_hour or self.units_per_hour

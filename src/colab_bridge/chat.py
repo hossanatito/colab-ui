@@ -1,0 +1,208 @@
+"""Chat from the dashboard: one turn, streamed, saved to history.
+
+The dashboard calls Ollama directly through the controller (no API key, no
+proxy hop). The GPU is started if needed (a dashboard request always may), a
+missing model is pulled first, and the reply is saved even if the user stops
+it half-way.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+import httpx
+
+from .backends.base import BackendError, RuntimeGone
+from .proxy.wake import WakeFailed, WakeRefused
+
+if TYPE_CHECKING:
+    from .controller import AppController
+
+log = logging.getLogger(__name__)
+
+UI_SOURCE = "ui"
+UI_CLIENT = "Dashboard"
+WAKE_WAIT_S = 900.0
+CHAT_TIMEOUT = httpx.Timeout(connect=20.0, read=600.0, write=60.0, pool=20.0)
+
+SYSTEM_PRESETS = {
+    "None": "",
+    "Helpful assistant": "You are a helpful, concise assistant.",
+    "Coding assistant": "You are an expert software engineer. Answer with working code and brief explanations.",
+    "Explain simply": "Explain things in plain language, with short sentences and concrete examples.",
+}
+
+
+@dataclass
+class ChatOptions:
+    model: str
+    system: str = ""
+    temperature: float | None = None
+    num_ctx: int | None = None
+    think: bool = False
+
+
+@dataclass
+class ChatEvent:
+    """One update for the UI. ``kind`` says which field changed."""
+
+    kind: Literal["status", "thread", "thinking", "content", "done", "error", "retry-pull", "retry-no-think"]
+    text: str = ""
+    thread_id: int | None = None
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+def _messages_for(ctrl: AppController, thread_id: int, system: str) -> list[dict[str, str]]:
+    msgs = [{"role": "system", "content": system}] if system.strip() else []
+    for m in ctrl.store.messages(thread_id):
+        if m.role in ("user", "assistant", "system", "tool") and (m.content or m.role == "user"):
+            msgs.append({"role": m.role, "content": m.content})
+    return msgs
+
+
+async def ensure_gpu(ctrl: AppController, model: str | None) -> AsyncIterator[ChatEvent]:
+    if ctrl.runtime.ready:
+        return
+    yield ChatEvent("status", "Starting the GPU (usually 2-4 minutes)...")
+    await ctrl.wake.ensure_ready(UI_CLIENT, model=model, from_ui=True, wait_s=WAKE_WAIT_S)
+
+
+async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str,
+                      opts: ChatOptions) -> AsyncIterator[ChatEvent]:
+    """Send ``user_text`` in ``thread_id`` (a new thread if None) and stream the reply."""
+    if thread_id is None or ctrl.store.get_thread(thread_id) is None:
+        thread_id = ctrl.store.create_thread(user_text, source=UI_SOURCE, model=opts.model)
+    yield ChatEvent("thread", thread_id=thread_id)
+    ctrl.store.add_message(thread_id, "user", user_text, model=opts.model)
+
+    try:
+        async for ev in ensure_gpu(ctrl, opts.model):
+            yield ev
+    except (WakeRefused, WakeFailed) as exc:
+        yield ChatEvent("error", f"The GPU didn't start: {exc}", thread_id)
+        return
+    except TimeoutError:
+        yield ChatEvent("error", "The GPU is taking unusually long to start. Check the status bar.", thread_id)
+        return
+
+    body: dict[str, Any] = {"model": opts.model, "messages": _messages_for(ctrl, thread_id, opts.system),
+                            "stream": True}
+    options = {k: v for k, v in (("temperature", opts.temperature), ("num_ctx", opts.num_ctx)) if v is not None}
+    if options:
+        body["options"] = options
+    if opts.think:
+        body["think"] = True
+
+    content: list[str] = []
+    thinking: list[str] = []
+    stats: dict[str, Any] = {}
+    status, error = None, None
+    started = time.perf_counter()
+    first: float | None = None
+    with ctrl.activity.active():
+        try:
+            for _attempt in range(3):
+                retry = None
+                async with contextlib.aclosing(_one_request(ctrl, body)) as events:
+                    async for ev in events:
+                        if ev.kind in ("retry-pull", "retry-no-think"):
+                            retry = ev.kind
+                            break
+                        if ev.kind in ("thinking", "content") and first is None:
+                            first = time.perf_counter()
+                        if ev.kind == "thinking":
+                            thinking.append(ev.text)
+                        elif ev.kind == "content":
+                            content.append(ev.text)
+                        elif ev.kind == "done":
+                            stats, status = ev.stats, 200
+                        yield ChatEvent(ev.kind, ev.text, thread_id, ev.stats)
+                if retry is None:
+                    break
+                if retry == "retry-no-think":
+                    body.pop("think", None)
+                    yield ChatEvent("status", f"{opts.model} doesn't support thinking; answering without it.",
+                                    thread_id)
+                    continue
+                yield ChatEvent("status", f"Downloading {opts.model} to the GPU...", thread_id)
+                try:
+                    async for p in ctrl.pull_model(opts.model):
+                        if p.get("total"):
+                            pct = 100 * p.get("completed", 0) / p["total"]
+                            yield ChatEvent("status", f"Downloading {opts.model}: {pct:.0f}%", thread_id)
+                except BackendError as exc:
+                    raise _ChatError(str(exc)) from exc
+            else:
+                raise _ChatError("Ollama kept refusing the request")
+        except _ChatError as exc:
+            error, status = str(exc), status or 500
+            yield ChatEvent("error", error, thread_id)
+        except (httpx.TransportError, RuntimeGone) as exc:
+            error, status = f"Lost the connection to the GPU: {exc}", 502
+            yield ChatEvent("error", error, thread_id)
+        finally:
+            # Save whatever arrived, including a reply the user stopped half-way.
+            text = "".join(content)
+            if text or thinking:
+                tok_s = stats.get("tok_per_s")
+                ctrl.store.add_message(thread_id, "assistant", text, thinking="".join(thinking) or None,
+                                       model=opts.model, eval_count=stats.get("eval_count"),
+                                       eval_ms=stats.get("eval_ms"), prompt_tokens=stats.get("prompt_tokens"),
+                                       ttft_ms=round((first - started) * 1000, 1) if first else None,
+                                       tok_per_s=tok_s)
+                if tok_s:
+                    ctrl.last_tok_s = tok_s
+            ctrl.store.log_request(method="POST", path="/api/chat", client=UI_CLIENT, model=opts.model,
+                                   status=status or 499, duration_ms=round((time.perf_counter() - started) * 1000, 1),
+                                   tok_per_s=stats.get("tok_per_s"), eval_count=stats.get("eval_count"),
+                                   kind="chat", thread_id=thread_id, error=error)
+
+
+class _ChatError(Exception):
+    pass
+
+
+async def _one_request(ctrl: AppController, body: dict[str, Any]) -> AsyncIterator[ChatEvent]:
+    async with ctrl.runtime.client(timeout=CHAT_TIMEOUT) as client:  # type: ignore[arg-type]
+        async with client.stream("POST", "/api/chat", json=body) as resp:
+            if resp.status_code != 200:
+                raw = (await resp.aread()).decode("utf-8", "replace")
+                try:
+                    msg = json.loads(raw).get("error", raw)
+                except ValueError:
+                    msg = raw
+                if resp.status_code == 404 and "not found" in msg:
+                    yield ChatEvent("retry-pull")
+                    return
+                if "does not support thinking" in msg and body.get("think"):
+                    yield ChatEvent("retry-no-think")
+                    return
+                raise _ChatError(f"Ollama: {msg}")
+            async for line in resp.aiter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    part = json.loads(line)
+                except ValueError:
+                    continue
+                if part.get("error"):
+                    raise _ChatError(f"Ollama: {part['error']}")
+                m = part.get("message") or {}
+                if m.get("thinking"):
+                    yield ChatEvent("thinking", m["thinking"])
+                if m.get("content"):
+                    yield ChatEvent("content", m["content"])
+                if part.get("done"):
+                    yield ChatEvent("done", stats=_stats(part))
+
+
+def _stats(part: dict[str, Any]) -> dict[str, Any]:
+    n, ns = part.get("eval_count"), part.get("eval_duration")
+    return {"eval_count": n, "eval_ms": ns / 1e6 if ns else None, "prompt_tokens": part.get("prompt_eval_count"),
+            "tok_per_s": round(n / (ns / 1e9), 1) if n and ns else None, "done_reason": part.get("done_reason")}
