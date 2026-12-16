@@ -42,7 +42,7 @@ gcloud auth login
 Create a project. The ID must be globally unique, so keep the random number:
 
 ```powershell
-$proj = "colab-bridge-$(Get-Random -Maximum 999999)"
+$proj = "gc-labs-$(Get-Random -Maximum 999999)"
 gcloud projects create $proj
 gcloud config set project $proj
 gcloud services enable colaboratory.googleapis.com
