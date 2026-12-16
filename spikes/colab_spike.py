@@ -173,30 +173,76 @@ API_HINTS = {
     "CONSUMER_INVALID": "Project {project} doesn't exist or was deleted. Set the right one:\n"
                         "    gcloud auth application-default set-quota-project <your gc-labs project id>",
     "ACCESS_TOKEN_SCOPE_INSUFFICIENT": "The sign-in lacks the Colab scope: redo the application-default login step.",
+    "ACCESS_DENIED": "Google refused this account or project access to the Colab API. The report now\n"
+                     "  records which (account kind, project, API state): send it back.",
 }
 
 
+def _error_of(r: Any) -> dict[str, Any]:
+    """Google's error as {error, message, reason, metadata}; empty when the call worked."""
+    if r.status_code < 400:
+        return {}
+    try:
+        err = r.json().get("error", {})
+    except ValueError:
+        return {"message": r.text[:300]}
+    if not isinstance(err, dict):
+        return {"message": str(err)[:300]}
+    info = next((d for d in err.get("details") or [] if str(d.get("@type", "")).endswith("ErrorInfo")), {})
+    return {k: v for k, v in {"error": err.get("status"), "message": err.get("message"),
+                              "reason": info.get("reason"), "metadata": info.get("metadata")}.items() if v}
+
+
 async def probe_api(creds: Any, quota_project: str | None) -> dict[str, Any]:
-    """Ask the Colab API directly, with and without the sign-in, and keep Google's own error reason."""
+    """Ask Google directly, one variable at a time, so a refusal says which part is wrong.
+
+    Records status codes and Google's error reasons only: no tokens, no email address.
+    """
     import httpx
 
     out: dict[str, Any] = {"quota_project": quota_project}
-    headers = {"Authorization": f"Bearer {creds.token}"}
+    bearer = {"Authorization": f"Bearer {creds.token}"}
+    billed = {**bearer, "x-goog-user-project": quota_project} if quota_project else bearer
+    sub = "https://colaboratory.googleapis.com/v1beta/subscription"
+    calls = {
+        "discovery_anonymous": (DISCOVERY_URL, {}),
+        "discovery_signed_in": (DISCOVERY_URL, billed),
+        "discovery_no_quota_project": (DISCOVERY_URL, bearer),
+        "subscription_signed_in": (sub, billed),
+        "subscription_no_quota_project": (sub, bearer),
+    }
     if quota_project:
-        headers["x-goog-user-project"] = quota_project
+        calls["colab_api_state_in_project"] = (
+            f"https://serviceusage.googleapis.com/v1/projects/{quota_project}/services/colaboratory.googleapis.com",
+            billed)
+        calls["project_parent"] = (f"https://cloudresourcemanager.googleapis.com/v3/projects/{quota_project}", billed)
     async with httpx.AsyncClient(timeout=20) as c:
-        out["anonymous_status"] = (await c.get(DISCOVERY_URL)).status_code
-        r = await c.get(DISCOVERY_URL, headers=headers)
-    out["signed_in_status"] = r.status_code
-    if r.status_code >= 400:
-        try:
-            err = r.json().get("error", {})
-        except ValueError:
-            err = {"message": r.text[:500]}
-        details = err.get("details") or []
-        info = next((d for d in details if str(d.get("@type", "")).endswith("ErrorInfo")), {})
-        out.update(error_status=err.get("status"), error_message=err.get("message"),
-                   error_reason=info.get("reason"), error_metadata=info.get("metadata"))
+        for name, (url, headers) in calls.items():
+            try:
+                r = await c.get(url, headers=headers)
+            except httpx.HTTPError as exc:
+                out[name] = {"error": type(exc).__name__}
+                continue
+            row: dict[str, Any] = {"status": r.status_code, **_error_of(r)}
+            if r.status_code < 400:
+                body = r.json() if "json" in r.headers.get("content-type", "") else {}
+                if name.startswith("subscription"):
+                    row["tier"] = body.get("tier")
+                elif name == "colab_api_state_in_project":
+                    row["state"] = body.get("state")
+                elif name == "project_parent":  # inside a company's organisation, or a personal project?
+                    row["parent_type"] = str(body.get("parent", "none")).split("/")[0]
+            out[name] = row
+        try:  # personal Google account or a company/school one? Only the kind is kept, not the address.
+            r = await c.get("https://oauth2.googleapis.com/tokeninfo", params={"access_token": creds.token})
+            email = r.json().get("email", "")
+            out["account_kind"] = ("personal (gmail.com)" if email.lower().endswith(("@gmail.com", "@googlemail.com"))
+                                   else "organisation domain" if email else "unknown")
+        except (httpx.HTTPError, ValueError):
+            out["account_kind"] = "unknown"
+    main = out["discovery_signed_in"]
+    out["signed_in_status"] = main.get("status", 0)
+    out["error_reason"], out["error_message"] = main.get("reason") or main.get("error"), main.get("message")
     return out
 
 
@@ -475,8 +521,13 @@ async def stage_free(report: Report, args: argparse.Namespace) -> tuple[Any, Any
             c.detail = "WARNING: no quota project; run 'gcloud auth application-default set-quota-project'"
         probe = await probe_api(creds, quota_project)
         c.data["api_probe"] = probe
-        if probe["signed_in_status"] >= 400:
-            reason = probe.get("error_reason") or probe.get("error_status") or str(probe["signed_in_status"])
+        if probe["signed_in_status"] >= 400 and probe.get("subscription_no_quota_project", {}).get("status") == 200:
+            # Colab answers when no project is billed: carry on that way and record it.
+            say("  Colab refuses calls billed to the project but answers without one: continuing without it.")
+            creds = creds.with_quota_project(None)
+            c.detail = "works only WITHOUT a quota project"
+        elif probe["signed_in_status"] >= 400:
+            reason = probe.get("error_reason") or str(probe["signed_in_status"])
             hint = API_HINTS.get(reason, "Send this report back; Google's message is in api_probe.")
             say(f"  Colab API refused the sign-in: {reason}\n  {probe.get('error_message') or ''}\n  "
                 + hint.format(project=quota_project or "(none set)"))
