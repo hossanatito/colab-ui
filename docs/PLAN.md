@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** Phases 0, 1, 2A, 2B, 2C, 3 and 4 done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Next is Phase 5, the acceptance run on Windows with a real account · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** Phases 0, 1, 2A, 2B, 2C, 3 and 4 done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5, the acceptance run on Windows with a real account, is under way: chat, the API and the dead-man's switch pass · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -226,8 +226,17 @@ Revised acceptance criteria:
    - (b) tray **Quit**;
    - (c) the process is killed in Task Manager, and the runtime is gone within 10 min (dead-man's switch);
    - (d) the PC sleeps;
-   - (e) a restart after a crash offers to kill the orphaned runtime.
+   - (e) after a crash, a restart within 10 minutes (before the dead-man's switch) releases the runtime left behind on its own; the log says "Releasing runtime … left running by a previous session". Runtimes the app didn't start are only reported.
 9. A request from a web page origin to `localhost:11434` is rejected.
+
+**Results so far (December 2026, Windows, Google AI Pro):**
+
+| # | Check | Result |
+|---|---|---|
+| 5 | Chat in the dashboard streams | ✅ passed |
+| 6 | External client on `/v1` with the API key | ✅ passed (the 401 without the key is still to check) |
+| 8c | Process killed in Task Manager: runtime gone (dead-man's switch) | ✅ passed |
+| 1, 2, 3, 4, 7, 8a, 8b, 8d, 8e, 9 | | not run yet |
 
 ---
 
