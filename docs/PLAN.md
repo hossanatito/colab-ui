@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** Phases 0, 1, 2A, 2B, 2C, 3 and 4 done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5, the acceptance run on Windows with a real account, is under way: balance, model loading, speed test, chat, the API, its key and origin checks, auto-start, and the dead-man's switch pass · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** Phases 0, 1, 2A, 2B, 2C, 3 and 4 done ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5, the acceptance run on Windows with a real account, is under way: balance, model loading, speed test, chat, the API, its key and origin checks, auto-start, tray Quit, sleep, crash restart and the dead-man's switch pass; left: idle timeout, launch time, the in-app sign-in · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -238,9 +238,12 @@ Revised acceptance criteria:
 | 5 | Chat in the dashboard streams | ✅ passed |
 | 6 | External client on `/v1` with the API key; 401 without it | ✅ passed |
 | 7 | Request wakes a stopped GPU (auto-start on); clear 503 with auto-start off | ✅ passed |
+| 8b | Tray **Quit** with the GPU running: runtime released | ✅ passed |
 | 8c | Process killed in Task Manager: runtime gone (dead-man's switch) | ✅ passed |
+| 8d | PC sleeps with the GPU running: runtime gone | ✅ passed |
+| 8e | Restart within 10 min of a crash releases the runtime left behind | ✅ passed |
 | 9 | Request with a web page's `Origin` refused (403) | ✅ passed |
-| 1, 2, 8a, 8b, 8d, 8e | | not run yet |
+| 1, 2, 8a | | not run yet |
 
 ---
 
