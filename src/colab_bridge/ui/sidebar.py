@@ -1,4 +1,8 @@
-"""Sidebar: GPU start/stop, model, local API details, protections."""
+"""The left rail: brand, New chat, page menu, and the GPU card (start and stop).
+
+Also builds the GPU protections, which the Setup page shows, and wires GPU, model and protection controls
+wherever they sit.
+"""
 
 from __future__ import annotations
 
@@ -16,62 +20,48 @@ if TYPE_CHECKING:
     from ..controller import AppController
 
 IDLE_CHOICES = [("15 min", 15), ("30 min", 30), ("60 min", 60), ("Off", 0)]
-BRAND_HTML = ('<div class="cb-brand"><span class="cb-mark-logo" aria-hidden="true"></span>'
-              f'<span class="cb-brand-name">{APP_TITLE}</span></div>')
+PAGES = [("Chat", "chat"), ("GPUs & Models", "guide"), ("API & Logs", "logs"), ("Setup", "setup")]
+BRAND_HTML = (f'<div class="cb-brand">{views.brand_svg()}<span class="cb-brand-name">{APP_TITLE}</span></div>')
+GPU_HEAD_HTML = ('<div class="cb-gpu-head"><b>Colab GPU</b><span>Starts in 2 to 4 minutes. Released when you '
+                 'stop it, go idle or quit.</span></div>')
 
 
 def _accel_value(ctrl: AppController) -> str:
     return ctrl.settings.accelerator
 
 
-def build(ctrl: AppController, ui: SimpleNamespace) -> None:
-    s = ctrl.settings
-    with gr.Sidebar(width=350, open=True):
+def build(ctrl: AppController, ui: SimpleNamespace, page: str) -> None:
+    """The rail's panels. Call inside the rail column."""
+    with gr.Column(elem_classes="cb-panel"):
         gr.HTML(BRAND_HTML)
-        # Hidden while a GPU runs (button_states): it can't be changed then, and the header names the card.
-        ui.accel = gr.Dropdown(label="GPU", choices=[("Auto (best available)", "auto")],
-                               value=_accel_value(ctrl), interactive=True)
+        ui.new_chat = gr.Button("New chat", variant="primary", size="md", elem_id="cb-new-chat")
+    with gr.Column(elem_classes="cb-panel"):
+        ui.nav = gr.Radio(choices=PAGES, value=page, show_label=False, container=False, elem_id="cb-nav",
+                          label="Page")
+    with gr.Column(elem_classes=["cb-panel", "cb-gpu"]):
+        gr.HTML(GPU_HEAD_HTML)
+        # Hidden while a GPU runs (button_states): it can't be changed then, and the top bar names the card.
+        ui.accel = gr.Dropdown(label="GPU", show_label=False, choices=[("Auto (best available)", "auto")],
+                               value=_accel_value(ctrl), interactive=True, container=False)
         # One of the two shows at a time (button_states): one clear action for the GPU's state.
-        ui.start_btn = gr.Button("Start GPU", variant="primary", size="md")
+        ui.start_btn = gr.Button("Start GPU", variant="primary", size="md", elem_classes="cb-ink")
         ui.stop_btn = gr.Button("Stop & release GPU", variant="stop", size="md", visible=False)
         ui.cancel_btn = gr.Button("Stop waiting", size="sm", visible=False)
 
-        ui.model = gr.Dropdown(label="Model", choices=views.preset_choices(ctrl, ctrl.gpu_variant()),
-                               value=s.default_model, allow_custom_value=True, interactive=True,
-                               info="Models that fit this GPU. Or type any Ollama tag.")
-        ui.load_btn = gr.Button("Load model", size="md", visible=False)  # once the GPU is ready
-        ui.pull_status = gr.Markdown("", elem_classes="cb-status")
 
-        with gr.Accordion("Local API", open=False):
-            url = ctrl.proxy_url or f"http://127.0.0.1:{s.proxy_port}"
-            ui.api_url = gr.Textbox(label="Ollama URL", value=url, interactive=False, buttons=["copy"])
-            ui.api_v1 = gr.Textbox(label="OpenAI-compatible URL", value=f"{url}/v1", interactive=False,
-                                   buttons=["copy"])
-            ui.api_key = gr.Textbox(label="API key", value=ctrl.api_key, type="password", interactive=False,
-                                    buttons=["copy"], visible=s.require_api_key)
-            with gr.Row():
-                ui.show_key = gr.Checkbox(label="Show key", value=False, visible=s.require_api_key)
-                ui.rotate_key = gr.Button("New key", size="sm", visible=s.require_api_key)
-            with gr.Accordion("Advanced", open=False, elem_classes="cb-nested"):
-                ui.require_key = gr.Checkbox(label="Require API key", value=s.require_api_key,
-                                             info="Turn off only for clients that can't send one. Any program on "
-                                                  "this PC can then use your GPU.")
-                ui.origins = gr.Textbox(label="Allowed browser origins", value=", ".join(s.allowed_origins),
-                                        placeholder="e.g. http://localhost:3000",
-                                        info="Web pages that may call the local API from your browser. Apps "
-                                             "that aren't web pages don't need this.")
-
-        with gr.Accordion("Protections", open=False):
-            ui.auto_start = gr.Checkbox(label="Start the GPU when an app sends a request",
-                                        value=s.auto_start_on_request)
-            ui.idle = gr.Radio(label="Stop when idle for", choices=IDLE_CHOICES, value=s.idle_timeout_minutes
-                               if s.idle_timeout_minutes in (15, 30, 60, 0) else 30, elem_classes="cb-seg")
-            ui.stop_on_sleep = gr.Checkbox(label="Stop the GPU when this PC sleeps", value=s.stop_on_sleep)
-            ui.cap = gr.Number(label="Stop after this many units per session (0 = no limit)",
-                               value=s.session_unit_cap, minimum=0, precision=1)
-            ui.floor = gr.Number(label="Don't start below this balance (units)", value=s.min_balance_units,
-                                 minimum=0, precision=1)
-            ui.settings_msg = gr.Markdown("", elem_classes="cb-status")
+def build_protections(ctrl: AppController, ui: SimpleNamespace) -> None:
+    """Spending guards (shown on the Setup page)."""
+    s = ctrl.settings
+    ui.auto_start = gr.Checkbox(label="Start the GPU when an app sends a request", value=s.auto_start_on_request)
+    ui.stop_on_sleep = gr.Checkbox(label="Stop the GPU when this PC sleeps", value=s.stop_on_sleep)
+    ui.idle = gr.Radio(label="Stop when idle for", choices=IDLE_CHOICES, value=s.idle_timeout_minutes
+                       if s.idle_timeout_minutes in (15, 30, 60, 0) else 30, elem_classes="cb-seg")
+    with gr.Row():
+        ui.cap = gr.Number(label="Stop after this many units per session (0 = no limit)",
+                           value=s.session_unit_cap, minimum=0, precision=1)
+        ui.floor = gr.Number(label="Don't start below this balance (units)", value=s.min_balance_units,
+                             minimum=0, precision=1)
+    ui.settings_msg = gr.Markdown("", elem_classes="cb-status")
 
 
 async def accelerator_choices(ctrl: AppController) -> tuple[list[tuple[str, str]], str]:
@@ -109,7 +99,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             raise gr.Error(str(exc)) from None
         if model:
             ctrl.update_settings(default_model=model)
-        gr.Info("Starting the GPU. This usually takes 2-4 minutes; the status bar shows progress.")
+        gr.Info("Starting the GPU. This usually takes 2-4 minutes; the top bar shows progress.")
 
     ui.start_btn.click(start, [ui.accel, ui.model], None)
 
@@ -158,36 +148,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.load_model_fn = load_model
     ui.load_btn.click(load_model, ui.model, ui.pull_status)
-
-    # ---- local API
-    ui.show_key.change(lambda show: gr.update(type="text" if show else "password"), ui.show_key, ui.api_key)
-
-    def rotate() -> Any:
-        key = ctrl.rotate_api_key()
-        gr.Info("New API key created. Update it in your apps; the old one no longer works.")
-        return gr.update(value=key)
-
-    ui.rotate_key.click(rotate, None, ui.api_key)
-
-    def require_key(on: bool):
-        ctrl.update_settings(require_api_key=bool(on))
-        if not on:
-            gr.Warning("API key turned off: any program on this PC can now use your GPU through the local API.")
-        vis = gr.update(visible=bool(on))
-        return vis, vis, vis
-
-    ui.require_key.change(require_key, ui.require_key, [ui.api_key, ui.show_key, ui.rotate_key])
-
-    def save_origins(text: str) -> None:
-        origins = [o.strip().rstrip("/") for o in (text or "").replace("\n", ",").split(",") if o.strip()]
-        bad = [o for o in origins if not o.startswith(("http://", "https://"))]
-        if bad:
-            raise gr.Error(f"Origins look like http://host:port; not valid: {', '.join(bad)}")
-        ctrl.update_settings(allowed_origins=origins)
-        gr.Info("Allowed origins saved.")
-
-    ui.origins.blur(save_origins, ui.origins, None)
-    ui.origins.submit(save_origins, ui.origins, None)
 
     # ---- protections: each control saves its own setting
     def saver(name: str, convert=lambda v: v):

@@ -30,20 +30,26 @@ STATUS_SECONDS = 5.0
 def build_ui(ctrl: AppController) -> gr.Blocks:
     ui = SimpleNamespace()
     toasts = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started", "auth.expired")
+    page = "setup" if wizard.needs_setup(ctrl) else "chat"
     with gr.Blocks(title=APP_TITLE, fill_width=True) as demo:
         ui.demo = demo
-        ui.header = gr.HTML(_header(ctrl))
-        sidebar.build(ctrl, ui)
-        with gr.Tabs(selected="setup" if wizard.needs_setup(ctrl) else "chat") as ui.tabs:
-            with gr.Tab("Chat", id="chat") as ui.tab_chat:
-                chat_tab.build(ctrl, ui)
-            with gr.Tab("GPU & Model Guide", id="guide") as ui.tab_guide:
-                guide_tab.build(ctrl, ui)
-            with gr.Tab("API & Logs", id="logs") as ui.tab_logs:
-                logs_tab.build(ctrl, ui)
-            with gr.Tab("Setup", id="setup") as ui.tab_setup:
-                wizard.build(ctrl, ui)
+        with gr.Row(equal_height=False, elem_id="cb-shell"):
+            with gr.Column(scale=0, min_width=240, elem_id="cb-rail"):
+                sidebar.build(ctrl, ui, page)
+            with gr.Column(scale=1, min_width=0, elem_id="cb-main"):
+                ui.header = gr.HTML(_header(ctrl))
+                # The rail's menu picks the page; Gradio's own tab bar is hidden (theme.CSS).
+                with gr.Tabs(selected=page, elem_id="cb-tabs") as ui.tabs:
+                    with gr.Tab("Chat", id="chat") as ui.tab_chat:
+                        chat_tab.build(ctrl, ui)
+                    with gr.Tab("GPUs & Models", id="guide") as ui.tab_guide:
+                        guide_tab.build(ctrl, ui)
+                    with gr.Tab("API & Logs", id="logs") as ui.tab_logs:
+                        logs_tab.build(ctrl, ui)
+                    with gr.Tab("Setup", id="setup") as ui.tab_setup:
+                        wizard.build(ctrl, ui)
         ui.timer = gr.Timer(STATUS_SECONDS)
+        ui.nav.change(lambda p: gr.Tabs(selected=p), ui.nav, ui.tabs)
 
         sidebar.wire(ctrl, ui)
         chat_tab.wire(ctrl, ui)
@@ -71,7 +77,7 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
 
 
 def _header(ctrl: AppController) -> str:
-    return views.header_html(ctrl.snapshot(), proxy_url=ctrl.proxy_url, auto_start=ctrl.settings.auto_start_on_request)
+    return views.header_html(ctrl.snapshot(), auto_start=ctrl.settings.auto_start_on_request)
 
 
 def _notify(topic: str, data: dict[str, Any]) -> None:

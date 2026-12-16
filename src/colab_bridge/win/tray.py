@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import threading
 import webbrowser
 from collections.abc import Callable
@@ -30,38 +31,76 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-COLORS = {"off": (148, 163, 184), "busy": (217, 119, 6), "ok": (22, 163, 74), "bad": (220, 38, 38)}
-BRAND = (31, 45, 230)  # cobalt, the dashboard accent
+COLORS = {"off": (148, 152, 160), "busy": (230, 160, 60), "ok": (52, 199, 120), "bad": (232, 72, 60)}
+BRAND = (200, 105, 58)  # copper, the dashboard accent
+TILE_TOP, TILE_BOTTOM = (46, 42, 38), (20, 18, 16)  # warm ink
+GLYPH_TOP, GLYPH_BOTTOM = (246, 184, 134), (200, 105, 58)  # light copper to copper
 KIND = {S.READY: "ok", S.DISCONNECTED: "off", S.ERROR: "bad", S.RECLAIMED: "bad", S.AUTH_EXPIRED: "bad"}
 LABEL = {S.DISCONNECTED: "GPU off", S.QUEUED: "Waiting for a GPU", S.PROVISIONING: "Starting GPU",
          S.INSTALLING: "Installing Ollama", S.PULLING: "Downloading model", S.READY: "Ready",
          S.STOPPING: "Stopping", S.ERROR: "Error", S.RECLAIMED: "Reclaimed by Colab", S.AUTH_EXPIRED: "Signed out"}
 WATCH_SECONDS = 2.0
+SUPERSAMPLE = 4
 
 
 def state_kind(state: S) -> str:
     return KIND.get(state, "busy")
 
 
-def icon_image(kind: str, size: int = 64) -> Image.Image:
-    """Cobalt tile with a white ring and a status dot (the GC-Labs mark)."""
-    s = size
+def _vertical_gradient(size: int, top: tuple[int, int, int], bottom: tuple[int, int, int]) -> Image.Image:
+    grad = Image.new("RGBA", (1, size))
+    for y in range(size):
+        t = y / max(1, size - 1)
+        grad.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(top, bottom, strict=True)) + (255,))
+    return grad.resize((size, size))
+
+
+def _glyph_mask(s: int) -> Image.Image:
+    """The GC-Labs mark: a geometric G, open at the top right, its bar meeting the bowl at three o'clock."""
+    mask = Image.new("L", (s, s), 0)
+    d = ImageDraw.Draw(mask)
+    w = s * 0.1
+    c, r = s * 0.5, s * 0.25  # r: the stroke's centre line
+    d.arc((c - r - w / 2, c - r - w / 2, c + r + w / 2, c + r + w / 2), start=0, end=305, fill=255, width=round(w))
+    x, y = c + r * math.cos(math.radians(305)), c + r * math.sin(math.radians(305))
+    d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=255)  # round cap at the opening
+    d.rectangle((c + s * 0.01, c - w / 2, c + r, c + w / 2), fill=255)  # the bar, with round ends
+    for bx in (c + s * 0.01, c + r):
+        d.ellipse((bx - w / 2, c - w / 2, bx + w / 2, c + w / 2), fill=255)
+    return mask
+
+
+def icon_image(kind: str, size: int = 64, *, status: bool = True) -> Image.Image:
+    """Warm ink tile with a copper G-dial (the GC-Labs mark) and, for the tray, a status dot."""
+    s = size * SUPERSAMPLE
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=s // 5, fill=BRAND)
-    w = max(2, s // 9)
-    d.arc((s * 0.18, s * 0.18, s * 0.78, s * 0.78), start=40, end=320, fill=(255, 255, 255), width=w)
-    r = s * 0.2
-    cx, cy = s * 0.76, s * 0.76
-    d.ellipse((cx - r - w / 2, cy - r - w / 2, cx + r + w / 2, cy + r + w / 2), fill=(255, 255, 255))
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=COLORS.get(kind, COLORS["off"]))
-    return img
+    tile = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(tile).rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.24), fill=255)
+    img.paste(_vertical_gradient(s, TILE_TOP, TILE_BOTTOM), (0, 0), tile)
+    # a hairline of light along the top edge, fading out downwards, so the tile reads on dark taskbars
+    rim = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(rim).rounded_rectangle((0, 0, s - 1, s - 1), radius=round(s * 0.24), outline=255,
+                                          width=max(1, s // 48))
+    fade = _vertical_gradient(s, (34, 34, 34), (0, 0, 0)).convert("L")
+    img.paste((255, 255, 255, 255), (0, 0), Image.composite(fade, Image.new("L", (s, s), 0), rim))
+    img.paste(_vertical_gradient(s, GLYPH_TOP, GLYPH_BOTTOM), (0, 0), _glyph_mask(s))
+    if status:
+        d = ImageDraw.Draw(img)
+        r, ring = s * 0.17, s * 0.06
+        cx = cy = s * 0.76
+        d.ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring), fill=TILE_BOTTOM + (255,))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=COLORS.get(kind, COLORS["off"]))
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def write_ico(path: str) -> None:
-    """The app icon for shortcuts (install_shortcut.ps1)."""
-    icon_image("ok", 256).save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
-                                                          (128, 128), (256, 256)])
+    """The app icon for shortcuts (install_shortcut.ps1): the mark alone, no status dot."""
+    icon_image("ok", 256, status=False).save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                                                                         (64, 64), (128, 128), (256, 256)])
+
+
+def write_favicon(path: str, size: int = 64) -> None:
+    icon_image("ok", size, status=False).save(path, format="PNG")
 
 
 class TrayModel:

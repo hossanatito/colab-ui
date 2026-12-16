@@ -23,7 +23,7 @@ async def test_dashboard_serves_and_guards_host(make_ctrl):
             font = await c.get("/cb-static/fonts/figtree-latin.woff2")
             assert font.status_code == 200 and font.content[:4] == b"wOF2"
             css = (await c.get("/theme.css")).text
-            assert "Figtree" in css and "#1f2de6" in css
+            assert "Figtree" in css and "#b65a2c" in css
             r = await c.get("/", headers={"Host": "rebind.attacker.example"})
             assert r.status_code == 403
     finally:

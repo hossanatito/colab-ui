@@ -25,6 +25,12 @@ def test_icon_dot_color_follows_state():
     assert state_kind(S.READY) == "ok" and state_kind(S.PROVISIONING) == "busy" and state_kind(S.ERROR) == "bad"
 
 
+def test_app_icon_has_no_status_dot():
+    img = icon_image("bad", 64, status=False)
+    assert img.getpixel((int(64 * 0.76), int(64 * 0.76)))[:3] != COLORS["bad"]
+    assert img.getpixel((0, 0))[3] == 0 and img.getpixel((32, 4))[3] == 255  # rounded tile
+
+
 def test_write_ico(tmp_path):
     p = tmp_path / "app.ico"
     write_ico(str(p))

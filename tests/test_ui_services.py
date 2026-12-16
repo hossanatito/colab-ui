@@ -58,14 +58,14 @@ async def test_launch_start_refuses_below_floor_at_once(make_ctrl):
 
 async def test_header_shows_state_gpu_and_units(make_ctrl):
     ctrl = make_ctrl()
-    html = views.header_html(ctrl.snapshot(), proxy_url="http://127.0.0.1:11434", auto_start=False)
-    assert "GPU off" in html and "auto-start off" in html and "11434" in html
+    html = views.header_html(ctrl.snapshot(), auto_start=False)
+    assert "GPU off" in html and "auto-start off" in html and "11434" not in html  # API details: API & Logs
     assert "VRAM" not in html and "Speed" not in html and "Balance" in html  # GPU figures hidden while off
     await ctrl.start_runtime("L4")
     ctrl.metrics = GpuMetrics("NVIDIA L4", 18.2, 22.5)
     ctrl.balance = Balance(150.0, 3.0, estimated=False)
     ctrl.last_tok_s = 12.3
-    html = views.header_html(ctrl.snapshot(), proxy_url=None, auto_start=True)
+    html = views.header_html(ctrl.snapshot(), auto_start=True)
     assert "Ready" in html and "NVIDIA L4" in html and "18.2 / 22 GB" in html and "12.3 tok/s" in html
     assert "Standard" in html  # strength grade next to the card
     assert "50 h left" in html
@@ -75,7 +75,7 @@ def test_header_escapes_detail():
     from colab_bridge.controller import Snapshot
     from colab_bridge.runtime.state import RuntimeState as S
 
-    html = views.header_html(Snapshot(S.ERROR, "<script>x</script>"), proxy_url=None, auto_start=True)
+    html = views.header_html(Snapshot(S.ERROR, "<script>x</script>"), auto_start=True)
     assert "<script>" not in html and "&lt;script&gt;" in html
 
 
@@ -279,3 +279,20 @@ async def test_sign_in_change_keeps_a_running_gpu_state(make_ctrl, tmp_path, mon
     adc.write_text("{}")
     assert await ctrl.refresh_sign_in() is True
     assert ctrl.runtime.ready  # only a stale "Signed out" is cleared, never a running GPU
+
+
+async def test_context_meter_reads_the_last_reply(make_ctrl):
+    ctrl = make_ctrl()
+    assert "0 / 8k tokens" in views.context_meter_html(ctrl, None, 8192)
+    tid = ctrl.store.create_thread("t")
+    ctrl.store.add_message(tid, "user", "q")
+    ctrl.store.add_message(tid, "assistant", "a", prompt_tokens=3000, eval_count=1096)
+    html = views.context_meter_html(ctrl, tid, 8192)
+    assert "4,096 / 8k tokens" in html and "50% used" in html and "warn" not in html
+    assert "warn" in views.context_meter_html(ctrl, tid, 4096)
+
+
+def test_think_choices_and_default():
+    assert views.think_choices(["low", "medium", "high"])[0] == ("Think: low", "low")
+    assert views.think_default(["low", "medium", "high"]) == "medium"
+    assert views.think_default(["off", "on"], "off") == "off" and views.think_default([]) is None
