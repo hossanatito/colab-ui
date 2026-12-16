@@ -53,10 +53,35 @@ retry, not the job. A launch that drops is only repeated if the job's log shows 
 Short read-only checks are simply re-run. Two drops in the first two minutes of two runs, after a
 clean run 1, say the backend must expect them routinely.
 
-## Open (run 4)
+## Run 4: complete
 
-The test model thinks before answering, and run 1 counted only answer text, so it never saw tokens
-arrive. Run 1 also didn't time the tunnel apart from the model load. Run 4 adds:
-the time to the first response through the tunnel, the time to response headers, Ollama's own load
-and generation times, thinking tokens counted as tokens, and a second (warm) request, so it can
-tell whether the SSH tunnel streams token by token or buffers.
+16 Dec 2026, `--skip-deadman`, T4, 6.2 minutes, no retries needed.
+
+| Measure | Result |
+|---|---|
+| SSH tunnel: connect / first request / later requests | 5.8 s / 0.88 s / 0.44 s |
+| Warm reply through the tunnel (S6) | 118 tokens arrived over 0.67 s while Ollama generated for 0.69 s: **streams token by token** |
+| Warm speed, `qwen3:0.6b` on T4 | ~171 tok/s (tunnel and kernel relay alike) |
+| **First reply on a fresh GPU** | **155 s** to the first byte: Ollama load 82 s, prompt 61 s, generation 11 s (120 tokens at 10.6 tok/s). Run 1's first reply was ~170 s too. |
+| Second reply, same model | 1.7 s to headers, load 0 s |
+| Detached jobs | install 77.5 s in all for 33 s of work; pull 18 s vs 7 s in run 1: each new kernel costs ~10–40 s |
+
+The cold-start cost is on the GPU machine, not the tunnel: Ollama's own timers account for it, and
+the tunnel answered `/api/version` in under a second. On a fresh T4 every runtime pays it once;
+the likeliest cause is CUDA warming up for the first time on a new VM. Whether L4 (the default) pays
+the same is not measured yet.
+
+## Decisions from run 4
+
+- **Transport B confirmed** for streaming; C stays as the fallback.
+- **Warm-up before Ready.** After the model is pulled, the runtime sends it a one-token request and
+  only then reports *Ready* (shown as *Warming up model*). Otherwise the user's first message would
+  wait minutes with no explanation.
+- **Fewer kernels.** One detached job installs Ollama and then supervises `ollama serve` (one kernel,
+  not two). Models are pulled through the tunnel with Ollama's own `/api/pull`, which streams
+  progress to the sidebar and needs no kernel at all.
+- **Expect dropped connections** (runs 2 and 3): retries and detached jobs as described above.
+
+## Still worth measuring
+
+- Cold start on **L4**: `uv run python spikes/colab_spike.py --skip-deadman --gpu L4` (~0.3 units).
