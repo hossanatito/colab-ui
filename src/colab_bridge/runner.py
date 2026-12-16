@@ -12,6 +12,9 @@ import logging
 import signal
 import webbrowser
 
+import httpx
+
+from .backends.fake import FakeBackend
 from .config import Settings
 from .controller import AppController
 from .proxy.server import ProxyServer
@@ -43,11 +46,28 @@ async def release_crashed_runtime(ctrl: AppController) -> None:
                     "it was not started by this app, so it is left alone.", rid)
 
 
+async def wait_healthy(*urls: str, wait_s: float = 15.0) -> bool:
+    """True once every URL answers (the browser shouldn't open onto an error page)."""
+    async with httpx.AsyncClient(timeout=2) as c:
+        for _ in range(int(wait_s / 0.25)):
+            try:
+                codes = [(await c.get(u)).status_code for u in urls]
+                if all(code < 500 for code in codes):
+                    return True
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.25)
+    return False
+
+
 async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
-              open_browser: bool | None = None) -> None:
+              open_browser: bool | None = None, tray: bool = True) -> None:
+    from .win.lifecycle import start_lifecycle
+    from .win.power import PowerPolicy
+
     ctrl = AppController(settings)
     proxy = ProxyServer(ctrl)
-    dashboard = None
+    dashboard = tray_icon = lifecycle = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -58,13 +78,20 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
         await ctrl.start()
         url = await proxy.start()
         ctrl.proxy_url, ctrl.proxy_note = url, proxy.conflict
+        lifecycle = start_lifecycle(loop, PowerPolicy(ctrl), stop.set)
+        ui_url = None
         if ui:
             from .ui.app import UIServer
 
             dashboard = UIServer(ctrl)
             ui_url = await dashboard.start()
             print(f"Dashboard:  {ui_url}")
-            if settings.open_browser_on_start if open_browser is None else open_browser:
+        if tray:
+            from .win.tray import start_tray
+
+            tray_icon = start_tray(ctrl, loop, dashboard_url=ui_url, on_quit=stop.set)
+        if ui_url and (settings.open_browser_on_start if open_browser is None else open_browser):
+            if await wait_healthy(ui_url, url):
                 webbrowser.open(ui_url)
         print(f"Local API:  {url}        (OpenAI-compatible: {url}/v1)")
         if settings.require_api_key:
@@ -73,7 +100,8 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
             print("API key:    not required (turned off in settings)")
         if proxy.conflict:
             print(f"Note:       {proxy.conflict}")
-        print(f"Backend:    {settings.backend}; auto-start on request is "
+        backend = "simulated GPU" if isinstance(ctrl.backend, FakeBackend) else settings.backend
+        print(f"Backend:    {backend}; auto-start on request is "
               f"{'on' if settings.auto_start_on_request else 'off'}; idle timeout "
               f"{settings.idle_timeout_minutes or 'off'} min.  Ctrl+C releases the GPU and exits.")
         if start_gpu:
@@ -82,12 +110,17 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
     finally:
         print("Shutting down: releasing the GPU...")
         await ctrl.aclose()  # GPU first: it's the part that costs money
+        if tray_icon is not None:
+            tray_icon.stop()
+        if lifecycle is not None:
+            lifecycle.stop()
         if dashboard is not None:
             await dashboard.stop()
         await proxy.stop()
 
 
-def main(settings: Settings, *, ui: bool = True, start_gpu: bool = False, open_browser: bool | None = None) -> int:
+def main(settings: Settings, *, ui: bool = True, start_gpu: bool = False, open_browser: bool | None = None,
+         tray: bool = True) -> int:
     lock = SingleInstance()
     try:
         lock.acquire({"mode": "dashboard" if ui else "headless", "ui_port": settings.ui_port})
@@ -97,7 +130,7 @@ def main(settings: Settings, *, ui: bool = True, start_gpu: bool = False, open_b
             webbrowser.open(f"http://127.0.0.1:{exc.info['ui_port']}/")
         return 1
     try:
-        asyncio.run(run(settings, ui=ui, start_gpu=start_gpu, open_browser=open_browser))
+        asyncio.run(run(settings, ui=ui, start_gpu=start_gpu, open_browser=open_browser, tray=tray))
     except KeyboardInterrupt:
         pass  # Windows: Ctrl+C arrives as KeyboardInterrupt; run()'s finally already cleaned up
     finally:

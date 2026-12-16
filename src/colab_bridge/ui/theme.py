@@ -29,6 +29,7 @@ CSS = """
 .cb-value code { font-size: .85rem; }
 .cb-dim { color: var(--body-text-color-subdued); font-weight: 400; }
 .cb-chip { font-size: .78rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-color-primary); }
+.cb-sim { color: #b45309; border-color: #f59e0b; background: rgba(245, 158, 11, .12); }
 .cb-ok-chip { border-color: #16a34a; color: #16a34a; }
 .cb-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
 .cb-card { border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg); padding: 10px 12px;

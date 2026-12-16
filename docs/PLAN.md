@@ -1,6 +1,6 @@
 # Colab-Ollama Bridge — Implementation Plan
 
-**Status:** Phases 1, 2B, 2C and 3 done · Phase 0 spike ready to run (`spikes/README.md`); 2A (the real Colab backend) waits on its report · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
+**Status:** Phases 1, 2B, 2C, 3 and 4 done · Phase 0 spike ready to run (`spikes/README.md`); 2A (the real Colab backend) waits on its report, and until then the app runs on a simulated GPU · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 
 ---
@@ -79,7 +79,7 @@ colab-ui/
 │   ├── ui/  app.py · header.py · sidebar.py · chat_tab.py · guide_tab.py · logs_tab.py · wizard.py
 │   └── win/  tray.py · lifecycle.py · single_instance.py
 ├── tests/  (unit + integration against FakeBackend / LocalOllamaBackend)
-└── docs/  PRD_v1.1_original.md · PLAN.md · PRD_v1.2.md (written in Phase 4)
+└── docs/  PRD_v1.1_original.md · PLAN.md · PRD_v1.2.md
 ```
 
 ---
@@ -186,6 +186,27 @@ Built (Phase 3), and where it differs from the table above:
 | **4A Tray and lifecycle** | `pystray` icon whose color reflects the state. Menu: Open Dashboard · GPU status · Auto-start on/off · **Kill Runtime & Quit**. A hidden message window handles `WM_QUERYENDSESSION`/`WM_ENDSESSION` (call delete first, within ~5 s) and `WM_POWERBROADCAST`/`PBT_APMSUSPEND` (stop the runtime on sleep, per D6). `atexit` and the console handler cover runs from the terminal. Toast notifications for idle warnings, auto-start and budget stops |
 | **4B Launcher** | `run_windows.bat`: installs `uv` if missing (via `winget install astral-sh.uv`, falling back to the official installer at a pinned version), runs `uv sync --frozen` and starts the app windowless with `pythonw`. `install_shortcut.ps1` creates the desktop and start-menu shortcuts. The tray appears immediately and the browser opens once both servers pass their health checks |
 | **4C Docs** | README (quick start, wizard, client setup, safety features, FAQ); `docs/PRD_v1.2.md` with every decision and correction folded in |
+
+Built (Phase 4), and where it differs from the table above:
+- **Lifecycle window:** a hidden *top-level* window, because message-only windows don't receive
+  shutdown and power broadcasts. Release budgets: about 20 s at sign-out or shutdown (with a block
+  reason shown), 4.5 s when the console closes, and 1.8 s before sleep.
+- **Sleep:** if the release doesn't finish before Windows sleeps, it is retried on resume (up to 6
+  times). The dead-man's switch is the backstop.
+- **No `atexit` hook.** It doesn't run on shutdown or when the process is killed. Release happens
+  in the runner's `finally`, in the Windows handlers, at the next launch (the saved runtime ID) and
+  by the dead-man's switch. A failed release at exit is logged and doesn't stop shutdown.
+- **Tray:** the default menu item (on click) opens the dashboard. The icon is generated with Pillow
+  and also written to `.venv\colab-bridge.ico` for the shortcuts (`--make-icon`). Notifications
+  cover wake, idle warning, budget warning and stop, reclaim, and Google sign-out.
+- **Launcher:** `run_windows.bat` pins uv 0.11.32 for the fallback installer and supports
+  `--console` (with further options, e.g. `--console --headless`) and `--setup-only`. Shortcuts
+  point straight at `pythonw -m colab_bridge`, so after an update run `run_windows.bat` once. CI on
+  Windows runs the launcher, the shortcut script and real window-message tests.
+- **Browser opens after health checks** of both servers. A second launch opens the running dashboard.
+- **Until Phase 2A**, a build without the Colab backend falls back to the simulated GPU, with an
+  orange "simulated GPU" chip in the header. Without it the app would crash at launch, invisibly
+  under `pythonw`.
 
 ---
 

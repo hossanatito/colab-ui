@@ -75,6 +75,9 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
     elif snap.state is S.READY and idle is not None and idle > 60:
         activity = f'<span class="cb-chip cb-dim">idle {fmt_duration(idle)}</span>'
     auto = "" if auto_start else '<span class="cb-chip cb-dim">auto-start off</span>'
+    if snap.extra.get("simulated"):
+        auto += ('<span class="cb-chip cb-sim" title="No real GPU is used: replies are canned test text. '
+                 'The Colab backend arrives in a later update.">simulated GPU</span>')
     return (
         '<div class="cb-header">'
         f'<div class="cb-state cb-{cls}"><span class="cb-dot"></span><b>{E(label)}</b>'

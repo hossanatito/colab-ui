@@ -1,5 +1,13 @@
+import asyncio
+import socket
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+
 from colab_bridge.backends.fake import FakeBackend
-from colab_bridge.runner import release_crashed_runtime
+from colab_bridge.runner import release_crashed_runtime, wait_healthy
 
 
 async def test_runtime_left_by_a_crash_is_released_others_left_alone(make_ctrl):
@@ -28,3 +36,36 @@ async def test_stale_record_is_forgotten(make_ctrl):
     fresh = make_ctrl(backend=backend)
     await release_crashed_runtime(fresh)
     assert fresh.runtime.persisted() is None
+
+
+async def test_wait_healthy_waits_for_every_url():
+    async def ok(request):
+        return PlainTextResponse("ok")
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    url = f"http://127.0.0.1:{port}/"
+    assert not await wait_healthy(url, wait_s=0.5)  # nothing listening yet
+
+    server = uvicorn.Server(uvicorn.Config(Starlette(routes=[Route("/", ok)]), port=port,
+                                           log_config=None, lifespan="off"))
+    task = asyncio.create_task(server.serve())
+    try:
+        assert await wait_healthy(url, url, wait_s=10)
+    finally:
+        server.should_exit = True
+        await task
+
+
+def test_missing_colab_backend_falls_back_to_simulated_gpu(tmp_path):
+    from colab_bridge.backends.fake import FakeBackend
+    from colab_bridge.config import BackendKind, Settings
+    from colab_bridge.controller import make_backend
+
+    # Phase 2A ships colab_bridge.backends.colab; until then launch must still work.
+    try:
+        import colab_bridge.backends.colab  # noqa: F401
+    except ImportError:
+        assert isinstance(make_backend(Settings(backend=BackendKind.COLAB)), FakeBackend)

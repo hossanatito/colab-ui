@@ -46,8 +46,13 @@ def make_backend(settings: Settings) -> Backend:
         return FakeBackend(preinstalled_models=(settings.default_model,), token_delay=0.02, delay=1.0)
     if settings.backend == BackendKind.LOCAL:
         return LocalOllamaBackend(settings.local_ollama_url)
-    from .backends.colab import ColabBackend  # Phase 2A; imported lazily (pulls in fastcolab)
-
+    try:
+        from .backends.colab import ColabBackend  # Phase 2A; imported lazily (pulls in fastcolab)
+    except ImportError:
+        # Until the Colab backend ships, run on the simulated GPU rather than fail at launch
+        # (under pythonw a crash here would be invisible). The header says so.
+        log.warning("The Colab backend isn't available in this build; using a simulated GPU.")
+        return FakeBackend(preinstalled_models=(settings.default_model,), token_delay=0.02, delay=1.0)
     return ColabBackend(settings)
 
 
@@ -119,7 +124,8 @@ class AppController:
                         model=self.runtime.model, session_started=h.created_at if h else None,
                         metrics=self.metrics, balance=self.balance, last_tok_s=self.last_tok_s,
                         extra={"session_units": used, "session_units_estimated": estimated,
-                               "in_flight": self.activity.in_flight, "idle_seconds": self.activity.idle_seconds()})
+                               "in_flight": self.activity.in_flight, "idle_seconds": self.activity.idle_seconds(),
+                               "simulated": isinstance(self.backend, FakeBackend)})
 
     async def accelerator_options(self, refresh: bool = False) -> list[AcceleratorOption]:
         """GPU types the account can use (cached; refresh after signing in)."""
@@ -230,7 +236,12 @@ class AppController:
             await self.wake.aclose()
             await self.guardians.stop()
             if self.runtime.handle is not None:
-                await self.stop_runtime("app exit")
+                try:
+                    await self.stop_runtime("app exit")
+                except BackendError as exc:
+                    # Keep shutting down: the runtime ID stays on disk (released at next start) and the
+                    # VM's dead-man's switch stops it within minutes.
+                    log.error("Couldn't release the GPU at exit: %s", exc)
         finally:
             await self.backend.aclose()
             self.store.close()

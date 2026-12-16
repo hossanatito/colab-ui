@@ -20,7 +20,7 @@ def _print_catalog() -> None:
     for key, tier in cat.gpus.items():
         for v in tier.variants:
             presets = cat.presets_for(v)
-            print(f"{key:5} {v.gpu_name:46} {v.vram_gb:6.1f} GB  ~{tier.units_per_hour:>4} units/hr  "
+            print(f"{key:5} {v.gpu_name:46} {v.vram_label:>6}  ~{tier.units_per_hour:>4} units/hr  "
                   f"{len(presets)} presets fit at 8k context")
 
 
@@ -35,6 +35,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="override the backend for this run (colab, local, fake)")
     parser.add_argument("--start", action="store_true", help="start the GPU right away")
     parser.add_argument("--no-browser", action="store_true", help="don't open the dashboard in a browser")
+    parser.add_argument("--no-tray", action="store_true", help="don't show the system-tray icon")
+    parser.add_argument("--make-icon", metavar="PATH", help="write the app icon (.ico) and exit")
     args = parser.parse_args(argv)
 
     if args.where:
@@ -42,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.catalog:
         _print_catalog()
+        return 0
+    if args.make_icon:
+        from .win.tray import write_ico
+
+        write_ico(args.make_icon)
         return 0
     settings = Settings.load()
     if args.backend:
@@ -51,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     setup_logging()
     return run_main(settings, ui=not args.headless, start_gpu=args.start,
-                    open_browser=False if args.no_browser else None)
+                    open_browser=False if args.no_browser else None, tray=not args.no_tray)
 
 
 if __name__ == "__main__":

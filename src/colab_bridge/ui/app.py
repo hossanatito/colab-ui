@@ -27,7 +27,7 @@ STATUS_SECONDS = 5.0
 
 def build_ui(ctrl: AppController) -> gr.Blocks:
     ui = SimpleNamespace()
-    toasts = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started")
+    toasts = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started", "auth.expired")
     with gr.Blocks(title="Colab-Ollama Bridge", fill_width=True) as demo:
         ui.demo = demo
         ui.header = gr.HTML(_header(ctrl))
@@ -74,6 +74,8 @@ def _notify(topic: str, data: dict[str, Any]) -> None:
         gr.Warning(f"No activity: the GPU stops in about {data.get('seconds_left', 60)} s to save units.")
     elif topic == "budget.warning":
         gr.Warning(f"This session has used {data['used']:.1f} of your {data['cap']:g}-unit cap.")
+    elif topic == "auth.expired":
+        gr.Warning("Google signed you out. Open the Setup tab to sign in again.")
     elif topic == "proxy.started" and data.get("conflict"):
         gr.Info(f"{data['conflict']}; the local API is on {data['url']}.")
 
@@ -128,7 +130,8 @@ class UIServer:
         self.port = sock.getsockname()[1]
         self._demo = build_ui(self.ctrl)
         config = uvicorn.Config(create_web_app(self.ctrl, self._demo), log_level="warning", access_log=False,
-                                timeout_keep_alive=30, lifespan="on", timeout_graceful_shutdown=1)
+                                timeout_keep_alive=30, lifespan="on", timeout_graceful_shutdown=1,
+                                log_config=None)  # use the app's log file (pythonw has no console)
         self._server = _EmbeddedServer(config)
         self._task = asyncio.create_task(self._server.serve(sockets=[sock]), name="ui-server")
         for _ in range(1000):
