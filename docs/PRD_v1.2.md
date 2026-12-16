@@ -177,8 +177,8 @@ from logs. **Advanced:** use your own Desktop OAuth client (`credentials.json`, 
   VM ends itself after **10 min** without one, so a crash, power cut or killed process can't
   leave it running. Last resort if the self-delete fails: stop Ollama and end the busy cell so
   Colab's ~90-min idle reclaim applies.
-* **FR-3.3 Exit and Windows events.** The runtime is released on: **Stop & Release GPU**; tray
-  **Kill Runtime & Quit**; Ctrl+C/console close; Windows shutdown, restart and sign-out (the app
+* **FR-3.3 Exit and Windows events.** The runtime is released on: **Stop & release GPU**; tray
+  **Release GPU & quit**; Ctrl+C/console close; Windows shutdown, restart and sign-out (the app
   shows a shutdown-block reason while releasing, within ~20 s); **sleep** (default on; if Windows
   doesn't allow enough time, release is retried on resume). Release always happens before servers stop.
 * **FR-3.4 Crash recovery.** The runtime ID is saved to disk. On next launch, a runtime this app
@@ -211,9 +211,9 @@ Which fit where is computed, not listed by hand.
 * **FR-5.1** The Python process owns everything (servers, timers, database, Windows hooks); closing
   the browser tab changes nothing.
 * **FR-5.2** **Tray icon** whose dot shows the state (grey off, amber busy, green ready, red error);
-  tooltip with state and balance. Menu: **Open Dashboard** (default, on click), status line,
-  **Start GPU**, **Stop & Release GPU**, **Auto-start on request** (checkable), **Copy local API
-  address**, **Kill Runtime & Quit**. Windows notifications for wake, idle warning, budget warning
+  tooltip with state and balance. Menu: **Open dashboard** (default, on click), status line,
+  **Start GPU**, **Stop & release GPU**, **Auto-start on request** (checkable), **Copy local API
+  address**, **Release GPU & quit**. Windows notifications for wake, idle warning, budget warning
   and stop, reclaim and sign-out (also shown as dashboard toasts).
 * **FR-5.3** A hidden top-level window receives `WM_QUERYENDSESSION`/`WM_ENDSESSION` and
   `WM_POWERBROADCAST` (`PBT_APMSUSPEND`, resume), registered with `RegisterSuspendResumeNotification`;
@@ -227,7 +227,7 @@ Which fit where is computed, not listed by hand.
 ### 5.6 Feature 6: History and chat controls
 * **FR-6.1** Conversations, messages, model, source and token metrics in
   `%APPDATA%\ColabOllamaBridge\history.db` (SQLite).
-* **FR-6.2** History list with search, **+ New chat**, **Delete**, **Export** (`.md`).
+* **FR-6.2** History list with search, **New chat**, **Delete**, **Export** (`.md`).
 * **FR-6.3** **Parameters**: system prompt presets (None, Helpful assistant, Coding assistant,
   Explain simply) plus a free-text system prompt, temperature (0.0–1.5, default 0.7), context length
   (4k–128k, with a warning when it doesn't fit the GPU), **Show thinking** (rendered as a
@@ -244,10 +244,10 @@ Which fit where is computed, not listed by hand.
   running), hours the balance buys.
 * **FR-7.3** **Show models for** (GPU) and **Context length** pick a table of fitting models: use
   case, tag, download size, memory needed at that context, estimated tok/s, why it fits. Click a
-  row → **Load Selected Model** switches to Chat and pulls it.
+  row → **Load selected model** switches to Chat and pulls it.
 * **FR-7.4** **Speed on every GPU** table with estimates labelled as such, next to **your
   measured** results; A100 results are filed as A100-40 or A100-80 per the card received.
-* **FR-7.5** **Run 10 s Speed Test**: a standard prompt on the loaded model; records TTFT and tok/s
+* **FR-7.5** **Run speed test** (10 s): a standard prompt on the loaded model; records TTFT and tok/s
   in the `benchmarks` table.
 
 ### 5.8 Feature 8: API & Logs and Setup tabs
@@ -259,22 +259,33 @@ Which fit where is computed, not listed by hand.
 ## 6. User Interface Layout
 
 ```text
-+-----------------------------------------------------------------------------------------------+
-| ● Ready  idle 2m | GPU NVIDIA L4 | VRAM 17.4/22 GB | 48.2 tok/s | 0:42:10 | 2.10 units |       |
-|                  | Balance 183.4 (61 h left at 3/h) | Local API http://127.0.0.1:11434          |
-+-----------------------------------------------------------------------------------------------+
-| SIDEBAR                               | [ Chat ] [ GPU & Model Guide ] [ API & Logs ] [ Setup ] |
-| GPU type: [ Auto ▾ ]                  |                                                       |
-| [ Start GPU ] [ Stop & Release GPU ]  |  History [search]   | conversation (bubbles,           |
-| Model: [ qwen3.6:27b · 17 GB · 64k ▾ ]|  [+ New chat]       |  collapsible thinking)           |
-| [ Load model ]   ▓▓▓▓▓░░ 71%          |  > Refactor FastAPI… |                                  |
-| ▸ Local API  (URL · /v1 · key, copy,  |  > VS Code: tests…   | [ message…            ] [Send]  |
-|              require key, origins)    |  [Delete] [Export]  | ▸ Parameters                     |
-| ▸ Protections (stop when idle, stop   |                                                       |
-|   on sleep, auto-start, min balance,  |                                                       |
-|   session cap)                        |                                                       |
-+-----------------------------------------------------------------------------------------------+
++------------------------+----------------------------------------------------------------------+
+| SIDEBAR (white panel)  |  ● Ready  [simulated GPU]                                            |
+|                        |  GPU       VRAM          Speed      Session  Units  Balance  Local API|
+| GPU type               |  NVIDIA L4 17.4 / 22 GB  48.2 tok/s 0:42:10  2.10   183.4    127.0…  |
+| [ Auto (best avail.) ▾]|----------------------------------------------------------------------|
+| [ Start GPU ]  ← or    |  Chat   GPU & Model Guide   API & Logs   Setup                       |
+| [ Stop & release GPU ] |  ‾‾‾‾                                                                |
+|                        |  [ New chat ]            | +-------------------------------------+  |
+| Model                  |  [ Search chats ]        | |                 Explain a KV cache… | |
+| [ Qwen 3.6 27B · 18 GB▾]|  Refactor FastAPI…      | | ▸ Thinking                          | |
+| [ Load model ]         |  VS Code · 16 Dec 14:02  | | A KV cache stores…                  | |
+| Downloading… 71%       |  Debug tray icon         | +-------------------------------------+  |
+| ---------------------- |  Dashboard · 15 Dec      |  qwen3.6:27b · 48.2 tokens/s             |
+| Local API            › |  [Delete] [Export]       | [ Message (Enter to send)…        ➤ ■ ]  |
+| ---------------------- |  Parameters            › |                                          |
+| Protections          › |                          |                                          |
++------------------------+----------------------------------------------------------------------+
 ```
+
+Visual system: one neutral palette (cool grey ground `#eef0f3`, white panels, near-black ink
+`#0b0c0e`) with one accent, cobalt `#1f2de6` (`#5b8cff` in dark mode), used only for the main
+button, focus rings, links, checks and progress. Figtree for text and JetBrains Mono for URLs,
+keys, tags and code, both bundled with the app. Panels are white with a 1px hairline and 8px
+corners, without shadows. Labels are 13px in sentence case. One filled button per view: Start GPU
+and Stop & release GPU swap places with the GPU's state. Buttons step up 1px on hover and press
+down on click; focus shows a 2px ring; nothing moves under reduced motion. Dark mode follows the
+Windows setting. Notifications appear bottom-right, clear of the status bar.
 
 ---
 
@@ -325,14 +336,14 @@ guardians → 3 dashboard → 4 Windows integration → 5 acceptance on real Col
    sign-in pages).
 3. **Start GPU** (Auto or L4) reaches `Ready` with the default model, no Colab tab open; the header
    shows the live balance and burn rate.
-4. The Guide tab lists only GPUs the account can use; **Load Selected Model** pulls and activates
-   the model; **Run 10 s Speed Test** stores a result.
+4. The Guide tab lists only GPUs the account can use; **Load selected model** pulls and activates
+   the model; **Run speed test** stores a result.
 5. A dashboard prompt streams, the thinking block renders, the header updates VRAM and tok/s.
 6. VS Code Continue (or the `openai` SDK) on `http://127.0.0.1:11434/v1` **with the key** streams
    completions, and the conversation appears in history tagged with its source. Without the key → 401.
 7. With the GPU off and auto-start on, an external request wakes it; with auto-start off, it gets a
    clear 503.
-8. In each case Colab then shows zero runtimes: (a) idle timeout; (b) tray **Kill Runtime & Quit**;
+8. In each case Colab then shows zero runtimes: (a) idle timeout; (b) tray **Release GPU & quit**;
    (c) the process is killed in Task Manager → gone within 10 min; (d) the PC sleeps; (e) Windows
    restarts; (f) a launch after a crash releases the runtime left behind.
 9. A request to `127.0.0.1:11434` from a web page origin, or with a foreign Host header, is rejected.

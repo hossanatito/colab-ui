@@ -35,24 +35,26 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     keys = [k for k, _, _ in views.variant_columns(ctrl)]
     ui.guide_cards = gr.HTML(views.gpu_cards_html(ctrl, None))
     with gr.Row():
-        ui.guide_gpu = gr.Radio(label="Show models for", choices=keys, value=_default_key(ctrl), scale=3)
+        ui.guide_gpu = gr.Radio(label="Show models for", choices=keys, value=_default_key(ctrl), scale=3,
+                                elem_classes="cb-seg")
         ui.guide_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN, value=DEFAULT_CONTEXT,
                                    scale=1)
     headers, rows = views.fit_table(ctrl, _variant_by_key(ctrl, _default_key(ctrl)), DEFAULT_CONTEXT)
     ui.guide_fit = gr.Dataframe(value=rows, headers=headers, interactive=False, wrap=True,
-                                label="Models (click a row to select it)", max_height=420)
+                                label="Models (click a row to select it)", max_height=420, elem_classes=["cb-table", "cb-tags"],
+                                column_widths=["17%", "17%", "17%", "10%", "11%", "9%", "9%", "10%"])
     ui.guide_selected = gr.State(None)
     with gr.Row():
-        ui.guide_sel_md = gr.Markdown("No model selected.")
-        ui.guide_load = gr.Button("Load Selected Model", variant="primary", size="md")
-        ui.guide_speed = gr.Button("Run 10 s Speed Test", size="md")
-    ui.guide_speed_md = gr.Markdown("")
+        ui.guide_sel_md = gr.Markdown("No model selected.", elem_classes="cb-status")
+        ui.guide_load = gr.Button("Load selected model", variant="primary", size="md", scale=0, min_width=200)
+        ui.guide_speed = gr.Button("Run speed test", size="md", scale=0, min_width=160)
+    ui.guide_speed_md = gr.Markdown("", elem_classes="cb-status")
     with gr.Accordion("Speed on every GPU (tokens/second)", open=False):
         gr.Markdown("Estimates come from each card's memory bandwidth and the model's size; real speed is "
                     "usually within ±20%. Your own speed-test results replace them as you run tests. "
                     "'-' means the model doesn't fit at 8k context.")
         h2, r2 = views.throughput_table(ctrl)
-        ui.guide_speeds = gr.Dataframe(value=r2, headers=h2, interactive=False, wrap=True)
+        ui.guide_speeds = gr.Dataframe(value=r2, headers=h2, interactive=False, wrap=True, elem_classes="cb-table")
 
 
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:

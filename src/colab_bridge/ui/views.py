@@ -79,8 +79,9 @@ def header_html(snap: Snapshot, *, proxy_url: str | None, auto_start: bool) -> s
         auto += ('<span class="cb-chip cb-sim" title="No real GPU is used: replies are canned test text. '
                  'The Colab backend arrives in a later update.">simulated GPU</span>')
     return (
-        '<div class="cb-header">'
-        f'<div class="cb-state cb-{cls}"><span class="cb-dot"></span><b>{E(label)}</b>'
+        f'<div class="cb-header cb-{cls}" role="status">'
+        f'<div class="cb-state"><span class="cb-dot" aria-hidden="true"></span>'
+        f'<span class="cb-state-label">{E(label)}</span>'
         f'<span class="cb-detail">{detail}</span>{activity}{auto}</div>'
         '<div class="cb-stats">'
         + _stat("GPU", gpu) + _stat("VRAM", vram) + _stat("Speed", tok, "Last measured generation speed")
@@ -180,7 +181,7 @@ def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
         rate = snap_bal.burn_per_hour if live else tier.units_per_hour  # type: ignore[union-attr]
         hours = ""
         if snap_bal and snap_bal.units is not None and rate:
-            hours = f"<div>About <b>{snap_bal.units / rate:.0f} h</b> on your balance</div>"
+            hours = f"<dt>Your balance</dt><dd>about {snap_bal.units / rate:.0f} h</dd>"
         badge = ""
         if eligible is not None and tier.accelerator not in eligible:
             badge = '<span class="cb-chip cb-dim">not on your plan</span>'
@@ -188,9 +189,10 @@ def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
             badge = '<span class="cb-chip cb-ok-chip">running</span>'
         cards.append(
             f'<div class="cb-card"><div class="cb-card-title">{E(key)} {badge}</div>'
-            f'<div class="cb-dim">{E(v.gpu_name)}</div>'
-            f"<div><b>{v.vram_label}</b> memory · {v.bandwidth_gbs:.0f} GB/s</div>"
-            f"<div><b>{rate:g}</b> units/hour{' (live)' if live else ''}</div>{hours}"
+            f'<div class="cb-card-sub">{E(v.gpu_name)}</div>'
+            '<dl class="cb-card-facts">'
+            f"<dt>Memory</dt><dd>{v.vram_label}</dd><dt>Bandwidth</dt><dd>{v.bandwidth_gbs:,.0f} GB/s</dd>"
+            f"<dt>Cost</dt><dd>{rate:g} units/hour{' (live)' if live else ''}</dd>{hours}</dl>"
             f'<div class="cb-note">{E(tier.notes)}</div></div>')
     return f'<div class="cb-cards">{"".join(cards)}</div>'
 
@@ -227,7 +229,8 @@ def thread_choices(ctrl: AppController, search: str = "") -> list[tuple[str, int
     for t in ctrl.store.list_threads(search.strip()):
         src = SOURCE_NAMES.get(t.source, t.source)
         when = time.strftime("%d %b %H:%M", time.localtime(t.updated_at))
-        out.append((f"{t.title}  ·  {src} · {when}", t.id))
+        title = t.title if len(t.title) <= 34 else t.title[:33].rstrip() + "…"  # one line in the list
+        out.append((f"{title}\n{src} · {when}", t.id))  # second line styled as meta
     return out
 
 

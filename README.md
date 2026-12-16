@@ -41,7 +41,7 @@ released when you stop it, go idle, quit, shut down or put the PC to sleep.
    match the new version.
 
 **Closing the browser tab does not stop the app.** The tray icon keeps it running so your other
-apps can keep using the local API. To quit, right-click the tray icon → **Kill Runtime && Quit**.
+apps can keep using the local API. To quit, right-click the tray icon → **Release GPU & quit**.
 Quitting always releases the GPU first.
 
 Launcher options:
@@ -107,9 +107,9 @@ and your **balance** with the hours it lasts at the current rate.
 
 - Cards for each GPU your account can use: memory, bandwidth, units per hour, hours your balance buys.
 - A table of models that fit the chosen GPU at the chosen context length, with download size, memory
-  needed and estimated speed. Click a row and press **Load Selected Model**: it switches to Chat and
+  needed and estimated speed. Click a row and press **Load selected model**: it switches to Chat and
   downloads the model.
-- **Run 10 s Speed Test** measures the real speed of the loaded model on your GPU and saves it. Your
+- **Run speed test** measures the real speed of the loaded model on your GPU and saves it. Your
   results then appear next to the estimates.
 
 Which GPU to pick:
@@ -182,8 +182,8 @@ instead and tells you when it starts. It never takes over the port of your local
 | **Auto-start on request**: an app's request starts the GPU. Turn it off and such requests get a clear "GPU is off" error instead. It won't restart within 5 minutes of an idle stop. | On | *Start the GPU when an app sends a request*, or the tray menu |
 
 The **tray icon** shows the state at a glance: grey off, amber starting or stopping, green ready,
-red error. Its menu has Open Dashboard, Start GPU, **Stop && Release GPU**, Auto-start on request,
-Copy local API address and **Kill Runtime && Quit**. Windows notifications tell you when an app
+red error. Its menu has Open dashboard, Start GPU, **Stop & release GPU**, Auto-start on request,
+Copy local API address and **Release GPU & quit**. Windows notifications tell you when an app
 starts the GPU, when idle shutdown is about to happen and when a budget rule stops it.
 
 ---

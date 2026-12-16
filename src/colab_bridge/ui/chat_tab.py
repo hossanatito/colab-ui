@@ -19,33 +19,32 @@ if TYPE_CHECKING:
 
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     with gr.Row(equal_height=False):
-        with gr.Column(scale=1, min_width=240):
-            ui.new_chat = gr.Button("+ New chat", variant="primary", size="md")
+        with gr.Column(scale=1, min_width=260):
+            ui.new_chat = gr.Button("New chat", size="md")
             ui.search = gr.Textbox(placeholder="Search chats", show_label=False, container=False)
             ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
-                                  elem_classes="cb-threads", type="value")
+                                  elem_classes=["cb-list", "cb-threads"], type="value")
             with gr.Row():
-                ui.delete_chat = gr.Button("Delete", size="sm", variant="stop")
-                ui.export_chat = gr.DownloadButton("Export .md", size="sm")
+                ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80)
+                ui.export_chat = gr.DownloadButton("Export", size="sm", min_width=80)
+            with gr.Accordion("Parameters", open=False):
+                ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS), value="None")
+                ui.system = gr.Textbox(label="System prompt", lines=2, placeholder="Optional")
+                ui.think = gr.Checkbox(label="Show thinking (models that support it)", value=True)
+                ui.temperature = gr.Slider(label="Temperature", minimum=0, maximum=2, step=0.05, value=0.7)
+                ui.num_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
+                                         value=DEFAULT_CONTEXT)
+                ui.fit_note = gr.Markdown(views.fit_warning(ctrl, ctrl.settings.default_model, DEFAULT_CONTEXT),
+                                          elem_classes="cb-status")
         with gr.Column(scale=4):
-            ui.chatbot = gr.Chatbot(height="62vh", show_label=False, buttons=["copy", "copy_all"],
-                                    layout="bubble", placeholder="Ask anything. The GPU starts automatically "
-                                                                 "if it's off.")
+            ui.chatbot = gr.Chatbot(height="calc(100vh - 350px)", min_height=320, show_label=False,
+                                    buttons=["copy", "copy_all"], layout="bubble", elem_classes="cb-chat",
+                                    placeholder="**Chat with your Colab GPU**\n\nThe GPU starts by itself when "
+                                                "you send a message. Pick a model in the sidebar.")
             ui.chat_status = gr.Markdown("", elem_classes="cb-status")
             ui.msg = gr.Textbox(placeholder="Message (Enter to send, Shift+Enter for a new line)", show_label=False,
                                 lines=1, max_lines=12,
                                 submit_btn=True, stop_btn=True, autofocus=True)
-            with gr.Accordion("Parameters", open=False):
-                with gr.Row():
-                    ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS),
-                                            value="None", scale=1)
-                    ui.think = gr.Checkbox(label="Show thinking (models that support it)", value=True, scale=1)
-                ui.system = gr.Textbox(label="System prompt", lines=2, placeholder="Optional")
-                with gr.Row():
-                    ui.temperature = gr.Slider(label="Temperature", minimum=0, maximum=2, step=0.05, value=0.7)
-                    ui.num_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
-                                             value=DEFAULT_CONTEXT)
-                ui.fit_note = gr.Markdown(views.fit_warning(ctrl, ctrl.settings.default_model, DEFAULT_CONTEXT))
     ui.thread_id = gr.State(None)
 
 

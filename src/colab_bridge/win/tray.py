@@ -1,8 +1,8 @@
 """System-tray icon: status at a glance, quick actions, notifications.
 
 The icon's dot shows the GPU state (grey off, amber starting, green ready,
-red problem). Menu: Open Dashboard · status · Start / Stop & Release GPU ·
-Auto-start on request · Copy local API address · Kill Runtime & Quit.
+red problem). Menu: Open dashboard · status · Start GPU / Stop & release GPU ·
+Auto-start on request · Copy local API address · Release GPU & quit.
 
 :class:`TrayModel` and :func:`icon_image` are plain code (tested anywhere);
 :class:`Tray` wires them to ``pystray`` on Windows.
@@ -183,16 +183,16 @@ class Tray:
     def _menu(self, pystray: Any) -> Any:
         item, menu = pystray.MenuItem, pystray.Menu
         return menu(
-            item("Open Dashboard", self.open_dashboard, default=True),
+            item("Open dashboard", self.open_dashboard, default=True),
             item(lambda _i: self.model.status_line(), None, enabled=False),
             menu.SEPARATOR,
             item("Start GPU", self.start_gpu, enabled=lambda _i: self.model.can_start()),
-            item("Stop && Release GPU", self.stop_gpu, enabled=lambda _i: self.model.can_stop()),
+            item("Stop && release GPU", self.stop_gpu, enabled=lambda _i: self.model.can_stop()),
             item("Auto-start on request", self.toggle_auto_start,
                  checked=lambda _i: self.ctrl.settings.auto_start_on_request),
             item("Copy local API address", self.copy_api_address),
             menu.SEPARATOR,
-            item("Kill Runtime && Quit", self.quit),
+            item("Release GPU && quit", self.quit),
         )
 
     def start(self) -> None:

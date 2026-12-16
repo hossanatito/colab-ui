@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING, Any
 import gradio as gr
 import uvicorn
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from starlette.responses import PlainTextResponse
 
 from ..proxy.security import LOOPBACK_NAMES, host_name
 from ..proxy.server import bind_loopback
 from . import chat_tab, guide_tab, logs_tab, sidebar, views, wizard
-from .theme import CSS, make_theme
+from .theme import CSS, HEAD, STATIC_DIR, STATIC_URL, make_theme
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -89,8 +90,9 @@ def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAP
             return PlainTextResponse("Requests must be addressed to localhost", status_code=403)
         return await call_next(request)
 
+    app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="cb-static")  # bundled fonts
     demo = demo or build_ui(ctrl)
-    return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, footer_links=[],
+    return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, head=HEAD, footer_links=[],
                                ssr_mode=False, show_error=True)
 
 

@@ -24,16 +24,14 @@ def _accel_value(ctrl: AppController) -> str:
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     s = ctrl.settings
     with gr.Sidebar(width=350, open=True):
-        gr.Markdown("### GPU")
         ui.accel = gr.Dropdown(label="GPU type", choices=[("Auto (best available)", "auto")],
                                value=_accel_value(ctrl), interactive=True,
                                info="Auto tries your preferred GPUs in order and skips any that are full.")
-        with gr.Row():
-            ui.start_btn = gr.Button("Start GPU", variant="primary", size="md")
-            ui.stop_btn = gr.Button("Stop & Release GPU", variant="stop", size="md")
+        # One of the two shows at a time (button_states): one clear action for the GPU's state.
+        ui.start_btn = gr.Button("Start GPU", variant="primary", size="md")
+        ui.stop_btn = gr.Button("Stop & release GPU", variant="stop", size="md", visible=False)
         ui.cancel_btn = gr.Button("Stop waiting", size="sm", visible=False)
 
-        gr.Markdown("### Model")
         ui.model = gr.Dropdown(label="Model", choices=views.preset_choices(ctrl, ctrl.gpu_variant()),
                                value=s.default_model, allow_custom_value=True, interactive=True,
                                info="Models that fit this GPU. You can also type any Ollama tag.")
@@ -62,9 +60,9 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.auto_start = gr.Checkbox(label="Start the GPU when an app sends a request",
                                         value=s.auto_start_on_request)
             ui.idle = gr.Radio(label="Stop when idle for", choices=IDLE_CHOICES, value=s.idle_timeout_minutes
-                               if s.idle_timeout_minutes in (15, 30, 60, 0) else 30)
+                               if s.idle_timeout_minutes in (15, 30, 60, 0) else 30, elem_classes="cb-seg")
             ui.stop_on_sleep = gr.Checkbox(label="Stop the GPU when this PC sleeps", value=s.stop_on_sleep)
-            ui.cap = gr.Number(label="Stop after this many units per session (blank = no limit)",
+            ui.cap = gr.Number(label="Stop after this many units per session (0 = no limit)",
                                value=s.session_unit_cap, minimum=0, precision=1)
             ui.floor = gr.Number(label="Don't start below this balance (units)", value=s.min_balance_units,
                                  minimum=0, precision=1)
@@ -201,6 +199,7 @@ def button_states(ctrl: AppController) -> tuple[Any, Any, Any]:
     st = ctrl.runtime.state
     running = ctrl.runtime.handle is not None
     starting = st.is_busy or st is S.PULLING
-    return (gr.update(interactive=not running and not starting),
-            gr.update(interactive=running or starting),
+    idle = not running and not starting
+    return (gr.update(visible=idle, interactive=idle),
+            gr.update(visible=not idle, interactive=st is not S.STOPPING),
             gr.update(visible=st is S.QUEUED))

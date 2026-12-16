@@ -93,10 +93,10 @@ async def test_tray_menu_drives_controller(make_ctrl, monkeypatch):
                                on_quit=quit_called.set)
     icon = FakeIcon.instances[-1]
     items = {i.text if isinstance(i.text, str) else "status": i for i in icon.menu.items if isinstance(i, FakeItem)}
-    assert set(items) >= {"Open Dashboard", "status", "Start GPU", "Stop && Release GPU", "Auto-start on request",
-                          "Kill Runtime && Quit"}
-    assert items["Open Dashboard"].kw["default"] is True
-    assert items["Start GPU"].kw["enabled"](None) and not items["Stop && Release GPU"].kw["enabled"](None)
+    assert set(items) >= {"Open dashboard", "status", "Start GPU", "Stop && release GPU", "Auto-start on request",
+                          "Release GPU && quit"}
+    assert items["Open dashboard"].kw["default"] is True
+    assert items["Start GPU"].kw["enabled"](None) and not items["Stop && release GPU"].kw["enabled"](None)
 
     items["Start GPU"].action()  # called from the tray thread in real life
     for _ in range(100):
@@ -116,14 +116,14 @@ async def test_tray_menu_drives_controller(make_ctrl, monkeypatch):
     await asyncio.sleep(0.05)
     assert any("42 s" in n for n in icon.notes)
 
-    items["Stop && Release GPU"].action()
+    items["Stop && release GPU"].action()
     for _ in range(50):
         await asyncio.sleep(0.05)
         if ctrl.runtime.handle is None:
             break
     assert ctrl.runtime.handle is None
 
-    items["Kill Runtime && Quit"].action()
+    items["Release GPU && quit"].action()
     await asyncio.wait_for(quit_called.wait(), 2)
     tray.stop()
     assert icon.stopped

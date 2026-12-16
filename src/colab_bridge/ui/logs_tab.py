@@ -30,7 +30,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
         gr.Markdown("### Requests")
         ui.logs_refresh = gr.Button("Refresh", size="sm", scale=0)
     ui.requests = gr.Dataframe(value=views.requests_rows(ctrl), headers=views.REQUEST_HEADERS,
-                               interactive=False, wrap=True, max_height=360)
+                               interactive=False, wrap=True, max_height=360, elem_classes="cb-table")
     gr.Markdown("### Connect an app")
     with gr.Row():
         ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0], scale=1)

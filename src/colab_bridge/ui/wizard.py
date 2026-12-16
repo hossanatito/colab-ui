@@ -29,20 +29,29 @@ SECURITY_NOTE = """
 
 
 def status_md(wiz: GcloudWizard, account: str | None, project: str | None, ctrl: AppController) -> str:
+    """The checklist at the top of the Setup tab, as HTML."""
     adc = read_adc()
-    lines = []
+    E = html.escape
+
+    def row(ok: bool, text: str) -> str:
+        mark = '<span class="cb-mark yes">&#10003;</span>' if ok else '<span class="cb-mark no"></span>'
+        return f"<li>{mark}<span>{text}</span></li>"
+
+    parts = []
     if ctrl.settings.backend != BackendKind.COLAB:
-        lines.append(f"ℹ The app is using the **{ctrl.settings.backend.value}** backend, which doesn't need a "
-                     "Google account. This setup is for the real Colab GPU.")
-    lines.append(f"- {'✅' if wiz.gcloud else '❌'} Google Cloud CLI: "
-                 f"{'found' if wiz.gcloud else 'not installed (step 1 installs it)'}")
-    lines.append(f"- {'✅' if account else '❌'} Signed in to gcloud: {html.escape(account) if account else 'no'}")
-    lines.append(f"- {'✅' if project else '❌'} Project: {f'`{project}`' if project else 'none yet'}")
-    lines.append(f"- {'✅' if adc.usable else '❌'} App access approved: "
-                 f"{'yes' if adc.usable else 'no'}{' (quota project ' + adc.quota_project + ')' if adc.quota_project else ''}")
+        parts.append(f'<div class="cb-callout">The app is using the <b>{E(ctrl.settings.backend.value)}</b> backend, '
+                     "which doesn't need a Google account. This setup is for the real Colab GPU.</div>")
+    quota = f" (quota project <code>{E(adc.quota_project)}</code>)" if adc.quota_project else ""
+    parts.append('<ul class="cb-checks">'
+                 + row(bool(wiz.gcloud), "Google Cloud CLI " + ("installed" if wiz.gcloud else
+                                                                 "not installed (the first step installs it)"))
+                 + row(bool(account), f"Signed in to gcloud as {E(account)}" if account else "Not signed in to gcloud")
+                 + row(bool(project), f"Project <code>{E(project)}</code>" if project else "No project yet")
+                 + row(adc.usable, ("App access approved" + quota) if adc.usable else "App access not approved yet")
+                 + "</ul>")
     if adc.usable and adc.quota_project:
-        lines.append("\n**All set.** Pick a GPU in the sidebar and press Start.")
-    return "\n".join(lines)
+        parts.append("<p><b>All set.</b> Pick a GPU in the sidebar and press Start GPU.</p>")
+    return "".join(parts)
 
 
 def needs_setup(ctrl: AppController) -> bool:
@@ -52,17 +61,20 @@ def needs_setup(ctrl: AppController) -> bool:
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.wiz = GcloudWizard()
     gr.Markdown("## Connect your Google account")
-    ui.wiz_status = gr.Markdown("Checking...")
+    ui.wiz_status = gr.HTML("Checking...")
     with gr.Row():
         ui.wiz_project = gr.Textbox(label="Google Cloud project for the app", value=new_project_id(), scale=3,
                                     info="A new free project is created unless you tick 'use existing'.")
         ui.wiz_existing = gr.Checkbox(label="Use an existing project", value=False, scale=1)
-    ui.wiz_step = gr.Radio(label="Steps", choices=[], type="value")
-    ui.wiz_cmd = gr.Markdown("", elem_classes="cb-step")
-    with gr.Row():
-        ui.wiz_run = gr.Button("Run this step", variant="primary")
-        ui.wiz_check = gr.Button("Check again")
-    ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=10, max_lines=20)
+    with gr.Row(equal_height=False):
+        with gr.Column(scale=1, min_width=240):
+            ui.wiz_step = gr.Radio(label="Steps", choices=[], type="value", elem_classes=["cb-list", "cb-steps"])
+        with gr.Column(scale=2):
+            ui.wiz_cmd = gr.Markdown("", elem_classes="cb-step")
+            with gr.Row():
+                ui.wiz_run = gr.Button("Run this step", variant="primary", scale=0, min_width=160)
+                ui.wiz_check = gr.Button("Check again", scale=0, min_width=140)
+            ui.wiz_out = gr.Code(label="Output", language=None, interactive=False, lines=8, max_lines=20)
     with gr.Accordion("Security notes", open=False):
         gr.Markdown(SECURITY_NOTE)
     with gr.Accordion("Sign out", open=False):
@@ -84,8 +96,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             project, existing = current, True
         steps = steps_for(project, existing)
         done = _done_keys(account, current, project)
-        choices = [(f"{i + 1}. {st.title}{'  ✓' if st.key in done else ''}", st.key) for i, st in enumerate(steps)]
         next_key = next((st.key for st in steps if st.key not in done), steps[-1].key if steps else None)
+        choices = [(f"{i + 1}. {st.title}" + ("\nDone" if st.key in done else "\nNext" if st.key == next_key else ""),
+                    st.key) for i, st in enumerate(steps)]
         return (status_md(wiz, account, current, ctrl), gr.update(choices=choices, value=next_key),
                 gr.update(value=project), gr.update(value=existing))
 
@@ -113,9 +126,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         step = next((s for s in steps_for(project, existing) if s.key == key), None)
         if step is None:
             return ""
-        browser = "\n\n🌐 This opens your web browser. Come back here when it says you're signed in." \
+        browser = "\n\nThis opens your web browser. Come back here when it says you're signed in." \
             if step.opens_browser else ""
-        return f"**{step.title}.** {step.why}\n\nCommand:\n```\n{step.command_line()}\n```{browser}"
+        return f"### {step.title}\n{step.why}\n\n```\n{step.command_line()}\n```{browser}"
 
     for comp in (ui.wiz_step, ui.wiz_project, ui.wiz_existing):
         comp.change(describe, [ui.wiz_step, ui.wiz_project, ui.wiz_existing], ui.wiz_cmd)
