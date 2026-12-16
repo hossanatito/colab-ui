@@ -28,7 +28,19 @@ Google AI Pro (`SUBSCRIPTION_TIER_PRO`). T4, 7.7 minutes in all, about 0.3 compu
   A100 and G4.
 - **Client construction:** discovery documents are fetched anonymously.
 
-## Open (run 2)
+## Run 2: stopped early
+
+16 Dec 2026, `--skip-deadman`. Sign-in, GPU list and balance passed again (balance 359.9), and the T4
+was ready in 4.5 s with Ollama installed in 34 s. Then one write through Colab's Jupyter file
+service (`PUT /api/contents/...`) timed out after the previous one had worked, and the run stopped.
+Clean-up still deleted the runtime.
+
+**Decision:** every call to the runtime's Jupyter services is retried with back-off when it times out
+or the connection drops (read-only checks freely; uploads overwrite, so they're safe to repeat).
+Code that changes the machine, like the install, is not blindly re-run. The spike now does this and
+records each retry in the report.
+
+## Open (run 3)
 
 The test model thinks before answering, and run 1 counted only answer text, so it never saw tokens
 arrive. Run 1 also didn't time the tunnel apart from the model load. Run 2 adds:

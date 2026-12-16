@@ -115,7 +115,8 @@ class Report:
         self.checks[cid] = Check(cid, name, "skipped", why)
 
     def save(self) -> None:
-        body = {"meta": {**self.meta, "elapsed_s": round(time.time() - self.started, 1)},
+        retries = {"retries": list(RETRIES)} if RETRIES else {}
+        body = {"meta": {**self.meta, **retries, "elapsed_s": round(time.time() - self.started, 1)},
                 "checks": [asdict(c) for c in self.checks.values()]}
         self.path.write_text(redact(json.dumps(body, indent=2, default=str)), encoding="utf-8")
 
@@ -471,6 +472,32 @@ async def remote_exec(rt: Any, code: str, timeout: float) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- SSH tunnel
+RETRY_ERRORS = ("ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout", "RemoteProtocolError",
+                "ConnectError", "ReadError")
+
+
+def is_transient(exc: BaseException) -> bool:
+    """A Colab/Jupyter call that's worth repeating: a timeout or dropped connection, or one marked retryable."""
+    return bool(getattr(exc, "retryable", False)) or any(n in f"{type(exc).__name__} {exc!r}" for n in RETRY_ERRORS)
+
+
+async def upload(rt: Any, data: str, path: str, attempts: int = 4) -> None:
+    """``rt.upload`` with retries: Colab's file service sometimes times out (seen in run 2)."""
+    for i in range(attempts):
+        try:
+            await rt.upload(data, path)
+            return
+        except Exception as exc:
+            if i == attempts - 1 or not is_transient(exc):
+                raise
+            RETRIES.append(f"upload {path.rsplit('/', 1)[-1]}: {type(exc).__name__}")
+            say(f"  (Colab file service timed out; retrying in {2 ** (i + 1)} s)")
+            await asyncio.sleep(2 ** (i + 1))
+
+
+RETRIES: list[str] = []  # recorded in the report: how often Colab needed a second try
+
+
 class WSSSHForward:
     """SSH over Colab's wss://<runtime>/colab/ssh, with a local port forwarded to the VM's Ollama.
 
@@ -674,16 +701,23 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
             if "INSTALL_RC 0" not in out:
                 raise RuntimeError(f"Ollama install failed: {out[-400:]}")
 
-            await rt.upload(str(time.time()), f"{REMOTE_DIR}/heartbeat")
-            await rt.upload(json.dumps({"deadman_seconds": 0}), f"{REMOTE_DIR}/deadman.json")
+            await upload(rt, str(time.time()), f"{REMOTE_DIR}/heartbeat")
+            await upload(rt, json.dumps({"deadman_seconds": 0}), f"{REMOTE_DIR}/deadman.json")
             job = await rt.launch(SUPERVISOR, log=f"{REMOTE_DIR}/supervisor.log",
                                   exit_file=f"{REMOTE_DIR}/supervisor.exit")
             c.data["supervisor_kernel"] = job.kernel_id
             up = False
             for _ in range(30):
-                out = await remote_exec(rt, "import urllib.request as u\n"
-                                        "try: print(u.urlopen('http://127.0.0.1:11434/api/version', timeout=3).read().decode())\n"
-                                        "except Exception as e: print('DOWN', e)", 30)
+                try:
+                    out = await remote_exec(rt, "import urllib.request as u\n"
+                                            "try: print(u.urlopen('http://127.0.0.1:11434/api/version', timeout=3).read().decode())\n"
+                                            "except Exception as e: print('DOWN', e)", 30)
+                except Exception as exc:  # a read-only check: safe to simply ask again
+                    if not is_transient(exc):
+                        raise
+                    RETRIES.append(f"ollama check: {type(exc).__name__}")
+                    await asyncio.sleep(2)
+                    continue
                 if '"version"' in out:
                     c.data["ollama_version"] = json.loads(out.strip().splitlines()[-1])["version"]
                     up = True
@@ -840,8 +874,8 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
             else:
                 narrow = downscoped_token(creds)
                 limit = 45
-                await rt.upload(str(time.time()), f"{REMOTE_DIR}/heartbeat")  # fresh heartbeat, then go quiet
-                await rt.upload(json.dumps({"deadman_seconds": limit, "arm_id": 1, "mode": "delete",
+                await upload(rt, str(time.time()), f"{REMOTE_DIR}/heartbeat")  # fresh heartbeat, then go quiet
+                await upload(rt, json.dumps({"deadman_seconds": limit, "arm_id": 1, "mode": "delete",
                                             "runtime_name": rt.name, "token": narrow,
                                             "quota_project": quota_project}), f"{REMOTE_DIR}/deadman.json")
                 say(f"  heartbeats stopped; the VM should delete itself after ~{limit}s. Waiting up to 4 min...")
@@ -853,7 +887,7 @@ async def stage_runtime(report: Report, args: argparse.Namespace, creds: Any, co
                     log = (await rt.tail(f"{REMOTE_DIR}/supervisor.log"))[0]
                     c.data["supervisor_log_delete"] = log[-1200:]
                     say("  self-DELETE did not remove the runtime; trying google.colab runtime.unassign() ...")
-                    await rt.upload(json.dumps({"deadman_seconds": 5, "arm_id": 2, "mode": "unassign"}),
+                    await upload(rt, json.dumps({"deadman_seconds": 5, "arm_id": 2, "mode": "unassign"}),
                                     f"{REMOTE_DIR}/deadman.json")
                     gone_after = await wait_gone(colab, rt.name, 120)
                     if gone_after is not None:
