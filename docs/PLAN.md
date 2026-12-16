@@ -1,0 +1,253 @@
+# Colab-Ollama Bridge — Implementation Plan
+
+**Status:** Draft for approval · **Based on:** `docs/PRD_v1.1_original.md` plus the review decisions below
+**Repo layout:** the app lives at the root of this repository.
+
+---
+
+## 0. Decision log (from the PRD review)
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | GPU tiers | Drop the fixed "A100 40/80" split. Show only the accelerators `runtimespecs.list` marks as eligible (T4 / L4 / A100 / G4 / H100). After boot, detect the exact card with `nvidia-smi`. L4 is the default; G4 is recommended for models over 24 GB. |
+| D2 | Colab client | Build on **`fastcolab`** (plus `jupyasyncclient`), wrapped behind our own `Backend` interface so the dependency stays swappable. |
+| D3 | Packaging | **`uv`-based launcher** (`run_windows.bat` installs `uv`, which installs Python 3.12 and the locked dependencies). PyInstaller is dropped from v1. |
+| D4 | UI framework | **Gradio 6.x**. |
+| D5 | Auto-start on request | **On by default, can be turned off** (toggle in the sidebar and tray). Only inference calls wake the GPU, and the budget guard limits it (see §3.3). |
+| D6 | Dead-man's switch | The VM terminates itself after **10 min** without a desktop heartbeat. When the PC goes to sleep, the app **stops the runtime** (a setting can change this). |
+| D7 | External API traffic | **Saved to chat history**, tagged with its source. Chat-style requests are grouped into threads. Autocomplete and fill-in-the-middle requests go only to the API log, because they would flood history (see §3.4). |
+| D8 | Proxy API key | **Required by default**. Generated on first run and stored in Windows Credential Manager. Can be turned off in settings. |
+| D9 | Google setup | The **setup wizard automates it with `gcloud`**, showing each command before running it. Security notes are in §3.1. |
+| D10 | Real-Colab testing | The user runs Phase 0 and Phase 5 on their Windows PC with their Google AI Pro account. |
+
+Corrections taken from the review (they override the PRD):
+- **Compute-unit burn:** use the live rate and balance from Colab's `/tun/m/ccu-info`, not hard-coded numbers. Static values (L4 ≈3, G4 ≈7–9, A100 ≈10–13, H100 ≈18 units/hr) are only a fallback.
+- **70B models:** these require a card with 80 GB or more (A100-80, H100, G4). A100-40 no longer lists them.
+- **Proxying:** forward every path. This covers `/api/embed`, `/api/version`, `/api/ps`, `/api/pull`, `/v1/embeddings` and `HEAD /`. Ollama's native endpoints stream NDJSON and the `/v1/*` endpoints stream SSE; both pass through unbuffered.
+- **Thinking mode:** use Ollama's `think` parameter and the `message.thinking` field. Parsing `<think>` tags is only a fallback.
+- **Keep-alive:** `ollama serve` runs inside a long-running ("busy") kernel cell, which stops Colab from reclaiming an idle runtime. The dead-man's switch (D6) then protects the budget if the desktop disappears.
+- **Ollama on Colab:** no systemd. Start `ollama serve` directly with `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_KEEP_ALIVE=-1` and `OLLAMA_MAX_LOADED_MODELS=1`. Install `zstd` first.
+- **Error states:** the PRD omitted them. Added: `Queued/Retrying` (GPU tier full), `Error`, `Reclaimed`, `Auth expired`.
+- **Proxy security:** Host-header allowlist and an Origin/CORS allowlist on `:11434`, plus detection of a local Ollama already using port 11434 (offer 11435 instead).
+
+---
+
+## 1. Target architecture
+
+```
+One Python process (asyncio)
+├── uvicorn #1  127.0.0.1:7860   FastAPI + Gradio 6 (mounted via gr.mount_gradio_app)
+├── uvicorn #2  127.0.0.1:11434  Proxy (catch-all reverse proxy, API key, Host/CORS checks)
+├── AppController (facade; the UI, tray and proxy only talk to this)
+│   ├── RuntimeManager  – state machine: Disconnected → Provisioning → Installing → Pulling → Ready (+ error states)
+│   ├── Backend (interface)
+│   │     ├── ColabBackend      (fastcolab: create/get/list/delete, token refresh, kernel, transport)
+│   │     ├── LocalOllamaBackend (dev: points at a real local Ollama)
+│   │     └── FakeBackend        (tests: scripted states + fake token streams, zero cost)
+│   ├── Guardians – idle watchdog, budget guard, heartbeat sender, CCU poller, telemetry poller
+│   ├── Store     – SQLite (%APPDATA%\ColabOllamaBridge\history.db)
+│   └── Catalog   – models.json / gpus.json + VRAM-fit calculator + benchmark results
+├── Tray thread (pystray)
+└── Windows lifecycle (hidden message window: shutdown / logoff / sleep)
+
+On the Colab VM (remote agent, uploaded at boot, runs in a busy kernel cell)
+├── ollama serve supervisor (restart on crash, logs to /content/ollama.log)
+├── heartbeat listener  → dead-man's switch (10 min)
+└── metrics endpoint    (nvidia-smi + /api/ps, returned with the heartbeat)
+```
+
+### 1.1 Repository layout
+
+```
+colab-ui/
+├── pyproject.toml · uv.lock · .gitignore · README.md
+├── run_windows.bat              # bootstrap uv → uv sync → start windowless
+├── install_shortcut.ps1         # desktop / start-menu shortcut
+├── spikes/colab_spike.py        # Phase 0 go/no-go script
+├── src/colab_bridge/
+│   ├── __main__.py              # entry: single-instance lock, start servers, tray, open browser
+│   ├── config.py                # settings model, %APPDATA% paths, defaults
+│   ├── controller.py            # AppController facade + event bus
+│   ├── auth/  gcloud_wizard.py · credentials.py (keyring + DPAPI fallback)
+│   ├── backends/  base.py · colab.py · local.py · fake.py
+│   ├── runtime/  manager.py · transport.py · bootstrap.py · remote_agent.py
+│   ├── guardians/  idle.py · budget.py · heartbeat.py · ccu.py · telemetry.py
+│   ├── proxy/  server.py · security.py · capture.py · metrics.py · wake.py
+│   ├── catalog/  models.json · gpus.json · catalog.py · fit.py · benchmark.py
+│   ├── store/  db.py · schema.sql · export.py
+│   ├── ui/  app.py · header.py · sidebar.py · chat_tab.py · guide_tab.py · logs_tab.py · wizard.py
+│   └── win/  tray.py · lifecycle.py · single_instance.py
+├── tests/  (unit + integration against FakeBackend / LocalOllamaBackend)
+└── docs/  PRD_v1.1_original.md · PLAN.md · PRD_v1.2.md (written in Phase 4)
+```
+
+---
+
+## 2. Phases and parallel groups
+
+```
+Phase 0 (spike, user-run) ───────────────┐
+Phase 1 (foundations) ── 1A ║ 1B ║ 1C ║ 1D┤
+                                          ▼
+Phase 2 (core services) ─────── 2A ║ 2B ║ 2C      (2A needs Phase 0 results)
+                                          ▼
+Phase 3 (UI) ──────────── 3A ║ 3B ║ 3C ║ 3D
+                                          ▼
+Phase 4 (Windows) ────────────── 4A ║ 4B ║ 4C
+                                          ▼
+Phase 5 (end-to-end acceptance, user-run)
+```
+`║` means the tracks can run in parallel. Phase 0 and Phase 1 run at the same time, because Phase 1 needs no Colab access.
+
+---
+
+### Phase 0 — Feasibility spike (go/no-go) · *user runs it on Windows*
+
+**Goal:** prove the risky assumptions before any of the product code depends on them. Budget: **at most ~1.5 compute units**. The script uses the cheapest eligible GPU (T4, otherwise L4) and hard-deletes the runtime after 25 minutes whatever happens.
+
+`spikes/colab_spike.py` checks the following and writes `spike_report.json` for you to send back:
+
+| # | Check | Pass criterion |
+|---|---|---|
+| S1 | `fastcolab` installs and runs on Windows (paths, SSH helper, asyncio loop) | Import plus `Colab.connect()` succeed |
+| S2 | Auth via `gcloud auth application-default login` (colaboratory + userinfo.email scopes, quota project) | `get_subscription` returns a paid tier |
+| S3 | `runtimespecs.list` and `/tun/m/ccu-info` | Eligible GPUs, balance and burn rate are returned |
+| S4 | Provision, install Ollama in a busy cell, pull `qwen3:0.6b` (or a similar tiny model) | `GET /api/version` answers on the VM |
+| S5a | **Transport A:** `connectionInfo.url + /proxy/11434/` | Streaming `/api/chat` works |
+| S5b | **Transport B:** SSH over `wss://…/colab/ssh` with a local port forward (`asyncssh`) | Streaming works, latency measured |
+| S5c | **Transport C:** relay through the kernel (fallback) | Streaming works, latency measured |
+| S6 | Proxy-token refresh during an active stream | The stream survives, or the failure mode is known |
+| S7 | Dead-man's switch options: (i) `google.colab.runtime.unassign()` from a headless kernel; (ii) the VM calls `runtimes.delete` on itself with a short-lived, **colaboratory-only** access token pushed with each heartbeat | At least one ends the runtime |
+| S8 | `runtimes.delete` and `runtimes.list` show zero runtimes afterwards | Clean |
+
+**Exit:** choose the transport (prefer A, then B, then C) and the dead-man mechanism, and record the results in `docs/SPIKE_RESULTS.md`. If S5a–c all fail, stop and re-plan; ngrok-style tunnels would need a new decision.
+
+---
+
+### Phase 1 — Foundations · *parallel, no Colab needed*
+
+| Track | Scope | Done when |
+|---|---|---|
+| **1A Skeleton** | `pyproject.toml` (Gradio 6, FastAPI, uvicorn, httpx, fastcolab, keyring, pystray, pywin32, asyncssh), uv lock, ruff, pytest, GitHub Actions CI on `windows-latest`, `config.py` (settings stored as JSON in `%APPDATA%`), structured logging to a rotating file, single-instance lock | `uv run pytest` is green on Windows CI |
+| **1B Contracts** | `Backend` protocol (`provision`, `status`, `endpoint`, `exec`, `heartbeat`, `metrics`, `delete`, `list_orphans`), the `RuntimeState` state machine, the `AppController` facade and event bus, `FakeBackend`, `LocalOllamaBackend` | The state-machine tests pass and the FakeBackend streams tokens |
+| **1C Catalog** | `models.json` (tag, family, params, quant, size_gb, min_vram, use-case, notes), `gpus.json` (VRAM, bandwidth, fallback burn rate), VRAM-fit calculator (weights + KV cache for `num_ctx` with a q8 KV cache + overhead), tag existence check against the Ollama registry | The fit calculator agrees with known cases (e.g. a 27B model at 64k context does not fit 24 GB) |
+| **1D Store** | SQLite schema (`threads`, `messages`, `requests_log`, `benchmarks`, `runtime_sessions`), migrations, search, Markdown export | CRUD, search and export tests pass |
+
+The catalog tags (qwen3.6, gemma4 and others from the PRD) are checked against ollama.com during 1C. Stale tags are replaced, not shipped.
+
+---
+
+### Phase 2 — Core services · *parallel*
+
+| Track | Scope | Depends on |
+|---|---|---|
+| **2A Colab backend** | `credentials.py` (keyring storage, refresh); `ColabBackend` over fastcolab; **Auto** provisioning (tries eligible GPUs in a preference order, backs off when a tier is full); `bootstrap.py` + `remote_agent.py` (installs zstd and Ollama, supervises `ollama serve` in a busy cell, sets the env vars, heartbeat listener, dead-man's switch, metrics); `transport.py` (the transport chosen in Phase 0); proxy-token refresh at least 5 min before expiry; persists the runtime ID and recovers **orphans** at startup via `runtimes.list`; reconnects to a runtime that is already running | Phase 0, 1B |
+| **2B Proxy** | Catch-all reverse proxy with unbuffered NDJSON/SSE passthrough; **API key** (`Authorization: Bearer` or `x-api-key`); Host and Origin allowlists; port-conflict detection; in-flight request counter; tok/s and TTFT measurement (from Ollama's native nanosecond durations, or timed at the proxy for `/v1`); **history capture** (§3.4); **wake-on-request** (§3.3); Ollama-shaped 503 responses while offline; `/api/tags` and `/v1/models` served from cache when the GPU is off (0 units) | 1B, 1D |
+| **2C Guardians** | Idle watchdog (inference requests and pulls count as activity; never kills while a request is in flight; 60 s warning event); **budget guard** (a per-session cap in units, and a "don't start below N units" floor); CCU poller (`ccu-info` every 60 s, with an estimated fallback); heartbeat sender (every 60 s, carries the metrics request, plus the downscoped token if S7-ii wins); telemetry poller | 1B |
+
+Integration checkpoint at the end of Phase 2: run everything headless against `LocalOllamaBackend`. `curl`, the `openai` SDK and the `ollama` Python library all stream through `:11434` with the API key.
+
+---
+
+### Phase 3 — Gradio 6 UI · *parallel; all tracks talk only to `AppController`*
+
+| Track | Scope |
+|---|---|
+| **3A Shell, header and sidebar** | Status header (`gr.Timer`, 5 s): state, GPU, VRAM, tok/s, session time, **live units used and balance**. Sidebar: account and sign-out, accelerator picker (eligible GPUs + Auto), Start and **Stop & Release GPU**, model preset (filtered by VRAM fit) plus a custom tag field with a streamed pull progress bar, local endpoint display with copy buttons (URL, `/v1` URL, API key), toggles (keep-alive, **auto-start on request**, stop on sleep), idle timeout (15/30/60/off), budget caps |
+| **3B Chat tab** | Streaming chat; collapsible thinking block from `message.thinking`; parameter accordion (system prompt presets, temperature, `num_ctx` with a fit warning, think toggle); history list with search, new, delete and export to `.md`; source badges (UI / VS Code / API client) |
+| **3C GPU & Model Guide tab** | GPU filter pills built from eligible GPUs; spec cards (VRAM, bandwidth, **live** burn rate, hours left on the current balance); throughput table with T4, L4, A100, G4 and H100 columns, labeled "estimates", next to **your measured results**; best-fit models table → **Load Selected Model** (fills in the tag, switches to Chat, pulls); **Run 10s Speed Test** (TTFT + tok/s, saved to the `benchmarks` table) |
+| **3D API & Logs tab + Setup Wizard** | Request log (time, client, path, model, tokens, tok/s, status); runtime and Ollama log tail; client config snippets (Continue, Cline, Open WebUI, Python `openai`, `curl`) with the API key filled in; **Setup Wizard** (§3.1) shown on first run or when credentials are invalid |
+
+---
+
+### Phase 4 — Windows integration and polish · *parallel*
+
+| Track | Scope |
+|---|---|
+| **4A Tray and lifecycle** | `pystray` icon whose color reflects the state. Menu: Open Dashboard · GPU status · Auto-start on/off · **Kill Runtime & Quit**. A hidden message window handles `WM_QUERYENDSESSION`/`WM_ENDSESSION` (call delete first, within ~5 s) and `WM_POWERBROADCAST`/`PBT_APMSUSPEND` (stop the runtime on sleep, per D6). `atexit` and the console handler cover runs from the terminal. Toast notifications for idle warnings, auto-start and budget stops |
+| **4B Launcher** | `run_windows.bat`: installs `uv` if missing (via `winget install astral-sh.uv`, falling back to the official installer at a pinned version), runs `uv sync --frozen` and starts the app windowless with `pythonw`. `install_shortcut.ps1` creates the desktop and start-menu shortcuts. The tray appears immediately and the browser opens once both servers pass their health checks |
+| **4C Docs** | README (quick start, wizard, client setup, safety features, FAQ); `docs/PRD_v1.2.md` with every decision and correction folded in |
+
+---
+
+### Phase 5 — End-to-end acceptance · *user runs it on real Colab (~10–15 units)*
+
+Revised acceptance criteria:
+1. `run_windows.bat` on a clean machine: the tray icon appears in under 3 s and the browser opens to `127.0.0.1:7860` when ready (target 10 s).
+2. On first run the wizard completes Google setup from inside the app.
+3. **Start GPU Runtime** (Auto or L4) reaches `Ready` with the default model and no Colab tab open. The header shows the live balance and burn rate.
+4. The Guide tab lists only eligible GPUs. **Load Selected Model** pulls and activates the model. **Speed Test** stores a result.
+5. A UI prompt streams, the thinking block renders, and the header updates VRAM and tok/s.
+6. VS Code Continue (or the `openai` SDK) on `http://localhost:11434/v1` **with the API key** streams completions, and the conversation appears in history tagged with its source. Without the key the request gets a 401.
+7. With the runtime stopped and auto-start on, an external request wakes the GPU. With auto-start off, it gets a clear 503.
+8. **Fault injection.** In each case Colab must show zero runtimes:
+   - (a) idle timeout;
+   - (b) tray **Quit**;
+   - (c) the process is killed in Task Manager, and the runtime is gone within 10 min (dead-man's switch);
+   - (d) the PC sleeps;
+   - (e) a restart after a crash offers to kill the orphaned runtime.
+9. A request from a web page origin to `localhost:11434` is rejected.
+
+---
+
+## 3. Design details for the new decisions
+
+### 3.1 Setup Wizard with `gcloud` (D9) — security notes
+Steps, each shown to you before it runs:
+1. Check for `gcloud`. If it is missing, offer `winget install Google.CloudSDK` (Google's official package).
+2. `gcloud auth login`.
+3. Create or select a project (`colab-ollama-bridge-<random>`).
+4. `gcloud services enable colaboratory.googleapis.com`.
+5. `gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory`
+6. `gcloud auth application-default set-quota-project <project>`.
+
+**Risk assessment.** This is acceptable for personal use, with these caveats shown in the wizard:
+- `gcloud` stores a refresh token that includes the broad **`cloud-platform`** scope. It lives in `%APPDATA%\gcloud\`, readable by programs running as your Windows user. This is the same as any developer who uses `gcloud`.
+- **Mitigations:**
+  - The app copies the credential into Windows Credential Manager.
+  - Every access token it mints is **downscoped to `colaboratory` + `userinfo.email`**.
+  - Any token sent to the VM (dead-man option S7-ii) is colaboratory-only and expires within an hour.
+  - The wizard offers `gcloud auth application-default revoke` on sign-out.
+- **Benefit:** this avoids the PRD's "Testing"-mode OAuth client, whose refresh tokens **expire every 7 days**.
+- **Advanced option:** "Use my own OAuth client (least privilege)". This is the PRD's manual `credentials.json` path, for users who prefer minimal scopes.
+
+### 3.2 Dead-man's switch (D6)
+The desktop sends a heartbeat every 60 s. The remote agent ends the runtime after 10 min of silence, using the mechanism Phase 0 proves:
+- (i) `runtime.unassign()`; or
+- (ii) a self-`DELETE` with the downscoped token from the last heartbeat.
+
+Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min idle reclaim applies. The UI shows which protection level is active.
+
+### 3.3 Wake-on-request (D5)
+- **What wakes the GPU:** only inference paths (`/api/chat`, `/api/generate`, `/api/embed`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`). Model listing is served from cache at 0 units.
+- **What blocks it:** the budget guard (session cap, balance floor). It also does not re-wake within 5 min after an idle kill, unless the request comes from the UI.
+- **While it boots (~2–4 min):** the request is held with keep-alive bytes if the client allows it, otherwise it gets a 503 with `Retry-After`. A toast and a tray notification say "GPU starting because <client> sent a request".
+- **Turning it off:** one toggle in the sidebar and in the tray.
+
+### 3.4 Saving external traffic (D7)
+- **Chat requests** (`/api/chat`, `/v1/chat/completions`) are saved. The client resends the whole history each turn, so a request is matched to an existing thread when its message prefix matches. That way one VS Code conversation becomes one thread, not N.
+- **Fill-in-the-middle and autocomplete requests** (`/api/generate` with `suffix`, `/v1/completions`, raw-mode requests) are written only to `requests_log`, because they would bury real conversations. A setting can save them too.
+- **Source detection:** the source is detected from `User-Agent`, and you can rename sources.
+
+### 3.5 API key (D8)
+- **Generation:** created on first run (32 random bytes) and stored in Credential Manager.
+- **Accepted headers:** `Authorization: Bearer` and `x-api-key`.
+- **Exempt:** the Gradio UI calls the controller in-process, so it never needs the key.
+- **Clients that can't send headers:** a setting turns the key off, with a warning.
+
+---
+
+## 4. How the build will be executed
+- Each Phase 1–4 track is a self-contained unit against the `AppController` and `Backend` contracts defined in 1B. Tracks inside a phase can be built in parallel and merged at the phase checkpoint.
+- All work goes on branch `ccr-5a4f3c4f-vxgl6r`, with one commit per track and CI on `windows-latest`.
+- Only Phases 0 and 5 spend compute units. Everything else runs against `FakeBackend` or `LocalOllamaBackend`.
+
+## 5. Risks still open
+| Risk | Mitigation |
+|---|---|
+| No transport works (S5 fails) | Stop and re-plan (an authenticated tunnel would need a new decision) |
+| `/tun/m/ccu-info` is undocumented and could change | Fall back to estimated burn; it's isolated in `guardians/ccu.py` |
+| fastcolab API churn | Pin the version; it's wrapped behind `Backend` |
+| GPU tier full at peak times | Auto mode with retry and backoff; the UI shows `Queued/Retrying` |
+| Colab's 24 h cap or capacity reclaim | Detect `Reclaimed`, notify, and offer one-click re-provision of the same model |
+| Model tags go stale | Catalog JSON plus a registry check before pull |
