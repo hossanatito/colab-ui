@@ -220,3 +220,62 @@ async def test_sidebar_shows_only_what_the_gpu_state_allows(make_ctrl):
     await ctrl.start_runtime("L4")
     start, stop, cancel, accel, load = button_states(ctrl)
     assert not start["visible"] and stop["visible"] and not accel["visible"] and load["visible"]
+
+
+# ---------------------------------------------------------------- sign-in changes
+class SignInGatedBackend:
+    """FakeBackend whose GPU list needs a Google sign-in file, like the Colab backend."""
+
+    def __new__(cls, adc):
+        from colab_bridge.backends.base import AuthExpired
+        from colab_bridge.backends.fake import FakeBackend
+
+        backend = FakeBackend(eligible=("T4", "L4"))
+        backend.forgets = 0
+        real = backend.accelerators
+
+        async def accelerators():
+            if not adc.exists():
+                raise AuthExpired("Not signed in to Google")
+            return await real()
+
+        def forget_sign_in():
+            backend.forgets += 1
+
+        backend.accelerators, backend.forget_sign_in = accelerators, forget_sign_in
+        return backend
+
+
+async def test_new_sign_in_reloads_gpus_and_clears_signed_out(make_ctrl, tmp_path, monkeypatch):
+    from colab_bridge.runtime.state import RuntimeState as S
+    from colab_bridge.ui.sidebar import accelerator_choices
+
+    adc = tmp_path / "application_default_credentials.json"
+    monkeypatch.setattr("colab_bridge.controller.adc_path", lambda: adc)
+    backend = SignInGatedBackend(adc)
+    ctrl = make_ctrl(backend=backend, accelerator="L4")
+    ctrl.runtime.sm.to(S.AUTH_EXPIRED, "Not signed in to Google")
+
+    assert await accelerator_choices(ctrl) == ([("Auto (best available)", "auto")], "auto")
+    assert await ctrl.refresh_sign_in() is False  # nothing changed: no reload, no Google call
+
+    adc.write_text('{"type": "authorized_user"}')  # signed in, here or with gcloud in a terminal
+    assert await ctrl.refresh_sign_in() is True
+    assert backend.forgets == 1 and ctrl.runtime.state is S.DISCONNECTED
+    choices, value = await accelerator_choices(ctrl)
+    assert [c[1] for c in choices] == ["auto", "T4", "L4"] and value == "L4"
+    assert await ctrl.refresh_sign_in() is False
+
+    adc.unlink()  # signed out
+    assert await ctrl.refresh_sign_in() is True
+    assert backend.forgets == 2 and await accelerator_choices(ctrl) == ([("Auto (best available)", "auto")], "auto")
+
+
+async def test_sign_in_change_keeps_a_running_gpu_state(make_ctrl, tmp_path, monkeypatch):
+    adc = tmp_path / "adc.json"
+    monkeypatch.setattr("colab_bridge.controller.adc_path", lambda: adc)
+    ctrl = make_ctrl()
+    await ctrl.start_runtime("L4")
+    adc.write_text("{}")
+    assert await ctrl.refresh_sign_in() is True
+    assert ctrl.runtime.ready  # only a stale "Signed out" is cleared, never a running GPU

@@ -74,18 +74,25 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.settings_msg = gr.Markdown("", elem_classes="cb-status")
 
 
+async def accelerator_choices(ctrl: AppController) -> tuple[list[tuple[str, str]], str]:
+    """The GPU dropdown: Auto, then each GPU type the account can use; and the value to select."""
+    opts = await ctrl.accelerator_options()
+    choices = [("Auto (best available)", "auto")]
+    for o in opts:
+        if o.eligible and o.accelerator != "NONE":
+            tier = ctrl.catalog.gpu(o.accelerator)
+            label = views.gpu_choice_label(tier) if tier else o.accelerator
+            choices.append((label, o.accelerator))
+    value = ctrl.settings.accelerator if any(c[1] == ctrl.settings.accelerator for c in choices) else "auto"
+    return choices, value
+
+
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     async def load_accelerators() -> Any:
-        opts = await ctrl.accelerator_options()
-        choices = [("Auto (best available)", "auto")]
-        for o in opts:
-            if o.eligible and o.accelerator != "NONE":
-                tier = ctrl.catalog.gpu(o.accelerator)
-                label = views.gpu_choice_label(tier) if tier else o.accelerator
-                choices.append((label, o.accelerator))
-        value = ctrl.settings.accelerator if any(c[1] == ctrl.settings.accelerator for c in choices) else "auto"
+        choices, value = await accelerator_choices(ctrl)
         return gr.update(choices=choices, value=value)
 
+    ui.load_accelerators = load_accelerators  # the Setup tab reloads the list after a sign-in
     ui.demo.load(load_accelerators, outputs=ui.accel)
 
     async def on_accel(value: str) -> Any:

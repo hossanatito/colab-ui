@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from .auth.gcloud_wizard import adc_path
 from .auth.secrets import SecretStore
 from .backends.base import AcceleratorOption, Backend, BackendError, Balance, GpuMetrics
 from .backends.fake import FakeBackend
@@ -54,6 +55,15 @@ def make_backend(settings: Settings) -> Backend:
         log.exception("The Colab backend couldn't load; using a simulated GPU. Reinstall with run_windows.bat.")
         return FakeBackend(preinstalled_models=(settings.default_model,), token_delay=0.02, delay=1.0)
     return ColabBackend(settings)
+
+
+def adc_stamp() -> tuple[int, int] | None:
+    """When and how big Google's sign-in file is (None if absent): changes whenever gcloud rewrites it."""
+    try:
+        st = adc_path().stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
 
 
 @dataclass
@@ -100,6 +110,7 @@ class AppController:
         self.wake = WakeController(self)
         self._api_key: str | None = None
         self._accelerators: list[AcceleratorOption] | None = None
+        self._adc_stamp = adc_stamp()  # Google's sign-in file as last seen, to notice a new sign-in
         self._start_task: asyncio.Task[None] | None = None
         self.proxy_url: str | None = None  # set once the local API is listening
         self.proxy_note: str | None = None  # e.g. "port 11434 was taken"
@@ -140,13 +151,34 @@ class AppController:
         return self._accelerators
 
     def sign_in_changed(self) -> None:
-        """After a Setup-tab step: drop cached Google credentials and the GPU list, so the next call
-        uses the new sign-in (or reports the sign-out) without restarting the app."""
+        """Drop cached Google credentials and the GPU list, so the next call uses the new sign-in
+        (or reports the sign-out) without restarting the app."""
         forget = getattr(self.backend, "forget_sign_in", None)
         if forget is not None:
             forget()
         self._accelerators = None
         self.balance_monitor.auth_warned = False  # warn again if the new sign-in fails too
+
+    async def refresh_sign_in(self) -> bool:
+        """Notice a new Google sign-in or sign-out, from the Setup tab or from gcloud in a terminal.
+
+        Compares Google's sign-in file with the one last seen. When it changed: forget the cached
+        sign-in, clear a "Signed out" status left from before, and read the balance again. Returns
+        True if it changed (the caller then reloads the GPU list).
+        """
+        stamp = adc_stamp()
+        if stamp == self._adc_stamp:
+            return False
+        self._adc_stamp = stamp
+        log.info("Google sign-in %s; reloading GPUs and balance", "changed" if stamp else "removed")
+        self.sign_in_changed()
+        if stamp is not None:
+            self.runtime.clear_auth_expired("Signed in")
+        try:
+            await self.balance_monitor.tick()
+        except Exception as exc:
+            log.debug("Balance after sign-in: %s", exc)
+        return True
 
     def gpu_variant(self, accelerator: str | None = None) -> GpuVariant | None:
         """The card to plan for: the one running now, else the chosen (or first preferred) tier."""

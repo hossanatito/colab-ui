@@ -273,6 +273,11 @@ class RuntimeManager:
         if record and record.get("runtime_id") in runtime_ids:
             self._clear_persisted()
 
+    def clear_auth_expired(self, detail: str) -> None:
+        """Back to Disconnected after signing in again, if "Signed out" was only a failed start."""
+        if self.sm.state == S.AUTH_EXPIRED and self.handle is None:
+            self.sm.to(S.DISCONNECTED, detail)
+
     def forget_persisted(self) -> None:
         if self.handle is None:
             self._clear_persisted()

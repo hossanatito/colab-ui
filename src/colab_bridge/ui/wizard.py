@@ -121,9 +121,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         return done
 
     outs = [ui.wiz_status, ui.wiz_step, ui.wiz_project, ui.wiz_existing, ui.wiz_steps_row]
+
+    async def gpus_after_sign_in() -> Any:
+        """Reload the sidebar's GPU list if the Google sign-in changed (here or in a terminal)."""
+        if await ctrl.refresh_sign_in():
+            return await ui.load_accelerators()
+        return gr.update()
+
     ui.demo.load(check, [ui.wiz_project, ui.wiz_existing], outs)
-    ui.wiz_check.click(check, [ui.wiz_project, ui.wiz_existing], outs)
-    ui.tab_setup.select(check, [ui.wiz_project, ui.wiz_existing], outs)
+    ui.wiz_check.click(check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
+    ui.tab_setup.select(check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
 
     def describe(key: str, project: str, existing: bool) -> str:
         step = next((s for s in steps_for(project, existing) if s.key == key), None)
@@ -145,10 +152,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         async for line in wiz.run(step):
             out.append(line)
             yield gr.update(value="\n".join(out[-400:]), visible=True)
-        ctrl.sign_in_changed()
 
     ui.wiz_run.click(run, [ui.wiz_step, ui.wiz_project, ui.wiz_existing], ui.wiz_out).then(
-        check, [ui.wiz_project, ui.wiz_existing], outs)
+        check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
 
     async def signout():
         if ctrl.runtime.handle is not None:
@@ -158,6 +164,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         async for line in wiz.run(step):
             out.append(line)
             yield gr.update(value="\n".join(out), visible=True)
-        ctrl.sign_in_changed()
 
-    ui.wiz_signout.click(signout, None, ui.wiz_out).then(check, [ui.wiz_project, ui.wiz_existing], outs)
+    ui.wiz_signout.click(signout, None, ui.wiz_out).then(check, [ui.wiz_project, ui.wiz_existing], outs).then(
+        gpus_after_sign_in, None, ui.accel)

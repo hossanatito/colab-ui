@@ -51,11 +51,15 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         logs_tab.wire(ctrl, ui)
         wizard.wire(ctrl, ui)
 
-        def tick() -> tuple[Any, ...]:
+        async def tick() -> tuple[Any, ...]:
             for ev in toasts.drain():
                 _notify(ev.topic, ev.data)
             speed = gr.update(visible=ctrl.runtime.ready)  # Guide: a speed test needs a loaded model
-            return _header(ctrl), *sidebar.button_states(ctrl), speed
+            start, stop, cancel, accel, load = sidebar.button_states(ctrl)
+            if await ctrl.refresh_sign_in():  # signed in (or out) since the last look, e.g. with gcloud
+                choices, value = await sidebar.accelerator_choices(ctrl)
+                accel = {**accel, **gr.update(choices=choices, value=value)}
+            return _header(ctrl), start, stop, cancel, accel, load, speed
 
         live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed]
         ui.timer.tick(tick, None, live, show_progress="hidden")
