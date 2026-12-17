@@ -199,7 +199,7 @@ async def test_provision_starts_agent_and_tunnel():
     hb = json.loads(rt.files[f"{REL_DIR}/heartbeat.json"])
     assert hb["deadman_seconds"] == 720 and hb["token"] == TOKEN and hb["runtime_name"] == "runtimes/rt-1"
     assert hb["quota_project"] == "gc-labs-test" and hb["token_expires_at"] > time.time()
-    assert handle.runtime_id == "rt-1" and handle.gpu_name == "NVIDIA L4" and handle.vram_total_gb == 22.5
+    assert handle.runtime_id == "rt-1" and handle.gpu_name == "NVIDIA L4" and handle.vram_total_gb == 24.2
     assert handle.extra["ollama_version"] == "0.40.22"
     states = [s for s, _ in seen]
     assert states[0] == S.PROVISIONING and set(states[1:]) == {S.INSTALLING}
@@ -316,7 +316,7 @@ async def test_heartbeat_rewrites_the_switch_and_reads_metrics():
     del rt.files[f"{REL_DIR}/heartbeat.json"]
     m = await backend.heartbeat(handle)
     assert json.loads(rt.files[f"{REL_DIR}/heartbeat.json"])["token"] == TOKEN
-    assert m.gpu_name == "NVIDIA L4" and m.vram_used_gb == 0.5 and m.vram_total_gb == 22.5
+    assert m.gpu_name == "NVIDIA L4" and m.vram_used_gb == 0.5 and m.vram_total_gb == 24.2
     assert m.gpu_util_pct == 3.0 and m.ram_total_gb == 56.9 and m.loaded_models == ("qwen3:8b",)
     assert handle.extra["tunnel"].ensured == 1
     assert rt.refreshes == 0  # proxy token still has an hour

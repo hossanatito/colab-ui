@@ -128,8 +128,8 @@ def metrics():
         m["gpu_error"] = repr(e)[:200]
     try:
         mem = dict(l.split(":", 1) for l in open("/proc/meminfo").read().splitlines() if ":" in l)
-        total = int(mem["MemTotal"].split()[0]) / 1e6
-        avail = int(mem["MemAvailable"].split()[0]) / 1e6
+        total = int(mem["MemTotal"].split()[0]) * 1024 / 1e9  # /proc/meminfo's "kB" are KiB; shown in GB
+        avail = int(mem["MemAvailable"].split()[0]) * 1024 / 1e9
         m.update(ram_total_gb=round(total, 1), ram_used_gb=round(total - avail, 1))
     except Exception:
         pass

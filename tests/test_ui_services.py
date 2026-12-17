@@ -103,11 +103,11 @@ async def test_throughput_table_marks_measured_and_missing(make_ctrl):
     assert big[headers.index("T4")] == "-"
 
 
-async def test_gpu_cards_show_binary_memory_and_eligibility(make_ctrl):
+async def test_gpu_cards_show_decimal_memory_and_eligibility(make_ctrl):
     ctrl = make_ctrl()
     ctrl.balance = Balance(100.0, None, estimated=False)
     html = views.gpu_cards_html(ctrl, {"L4", "T4"})
-    assert "40 GB" in html and "80 GB" in html and "not on your plan" in html and "50 h" in html
+    assert "43 GB" in html and "86 GB" in html and "not on your plan" in html  # A100-40, A100-80 (decimal GB) and "50 h" in html
     assert "Very strong" in html and "Maximum" in html and 'aria-label="Strength 5 of 5"' in html
     assert 'title="NVIDIA L4"' in html  # full card name as a tooltip, not a line
 
