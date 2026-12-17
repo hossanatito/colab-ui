@@ -58,7 +58,10 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                       elem_classes=["cb-list", "cb-threads"], type="value", label="Chats")
                 with gr.Row(visible=False) as ui.thread_actions:  # only with a chat open
                     ui.export_chat = gr.DownloadButton("Export", size="sm", min_width=80)
-                    ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80)
+                    ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80, elem_id="cb-delete")
+                    # The browser's confirm() answer. thread_id is server-side State, which page script can't
+                    # override, so the answer travels in a component of its own.
+                    ui.delete_ok = gr.Checkbox(value=False, visible=False)
             with gr.Column(elem_classes="cb-panel"):
                 with gr.Accordion("Parameters", open=False):
                     ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS),
@@ -83,15 +86,15 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.demo.load(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
     ui.tab_chat.select(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
 
-    def open_thread(tid: int | None) -> tuple[Any, Any, str]:
-        return views.chat_messages(ctrl, tid), tid, ""
+    def open_thread(tid: int | None) -> tuple[Any, Any, str, Any]:
+        return views.chat_messages(ctrl, tid), tid, "", gr.update(visible=tid is not None)
 
     def meter(tid: int | None, num_ctx: Any) -> str:
         return views.context_meter_html(ctrl, tid, int(num_ctx) if num_ctx else None)
 
-    ui.threads.input(open_thread, ui.threads, [ui.chatbot, ui.thread_id, ui.chat_status])
-    ui.new_chat.click(lambda q: ([], None, refresh_threads(q, None), "", "chat", gr.Tabs(selected="chat")),
-                      ui.search, [ui.chatbot, ui.thread_id, ui.threads, ui.chat_status, ui.nav, ui.tabs])
+    # Delete/Export visibility is set by whoever opens, starts or ends a chat, never by a thread_id change:
+    # a reply into a new chat sets thread_id mid-stream, and must not bring Delete back then.
+    ui.threads.input(open_thread, ui.threads, [ui.chatbot, ui.thread_id, ui.chat_status, ui.thread_actions])
     ui.thread_id.change(meter, [ui.thread_id, ui.num_ctx], ui.ctx_meter)
     ui.num_ctx.change(meter, [ui.thread_id, ui.num_ctx], ui.ctx_meter)
 
@@ -102,16 +105,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.model.change(think_for, [ui.model, ui.think], ui.think)
 
-    def delete(tid: int | None, q: str) -> tuple[Any, Any, Any]:
-        if tid is None:  # also what a cancelled confirm sends
-            return gr.update(), gr.update(), gr.update()
+    def delete(tid: int | None, q: str, ok: bool) -> tuple[Any, Any, Any, Any]:
+        if tid is None or not ok:  # no chat open, or the user said Cancel
+            return gr.update(), gr.update(), gr.update(), gr.update()
         ctrl.store.delete_thread(tid)
-        return [], None, refresh_threads(q, None)
+        return [], None, refresh_threads(q, None), gr.update(visible=False)
 
-    # Confirmed in the browser first; a reply still streaming is stopped (see below).
-    ui.delete_chat.click(delete, [ui.thread_id, ui.search], [ui.chatbot, ui.thread_id, ui.threads],
-                         js="(tid, q) => confirm('Delete this chat? This cannot be undone.') ? [tid, q] "
-                            ": [null, q]")
+    # Confirmed in the browser first. Not offered while a reply streams (send() hides it).
+    ui.delete_chat.click(delete, [ui.thread_id, ui.search, ui.delete_ok],
+                         [ui.chatbot, ui.thread_id, ui.threads, ui.thread_actions],
+                         js="(tid, q, ok) => [tid, q, confirm('Delete this chat? This cannot be undone.')]")
 
     def export(tid: int | None) -> Any:
         if tid is None:
@@ -120,7 +123,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.export_chat.click(export, ui.thread_id, ui.export_chat)
 
-    ui.thread_id.change(lambda tid: gr.update(visible=tid is not None), ui.thread_id, ui.thread_actions)
     ui.demo.load(lambda: ctrl.settings.default_model, None, ui.model)  # what's saved now, not at server start
 
     ui.preset.change(lambda p: SYSTEM_PRESETS.get(p, ""), ui.preset, ui.system)
@@ -181,6 +183,12 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads, ui.ctx_meter, ui.thread_actions]
     submit = ui.msg.submit(send, inputs, outputs)
     # New chat stops the reply: otherwise the screen looks like a fresh chat while the old reply streams on.
-    ui.new_chat.click(None, None, None, cancels=[submit])
+    # (The cancel has to sit on the listener that runs: one with no function never reaches the server.)
+    ui.new_chat.click(lambda q: ([], None, refresh_threads(q, None), "", "chat", gr.Tabs(selected="chat"),
+                                 gr.update(visible=False)),
+                      ui.search, [ui.chatbot, ui.thread_id, ui.threads, ui.chat_status, ui.nav, ui.tabs,
+                                  ui.thread_actions], cancels=[submit]).then(
+        # The cancelled reply's last update can land after the clear above: clear once more after it.
+        lambda: ([], None, ""), None, [ui.chatbot, ui.thread_id, ui.chat_status], show_progress="hidden")
     ui.msg.stop(lambda tid, q: (refresh_threads(q, tid), gr.update(visible=tid is not None)),
                 [ui.thread_id, ui.search], [ui.threads, ui.thread_actions], cancels=[submit])
