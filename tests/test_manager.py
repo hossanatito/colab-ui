@@ -256,3 +256,56 @@ async def test_auto_with_every_tier_over_the_limit(tmp_path):
     with pytest.raises(BackendError, match="limit"):
         await mgr.start("auto", preference=["H100"], skip={"H100"}, skip_reason="over your limit")
     assert mgr.state == S.ERROR
+
+
+async def test_a_cached_model_is_copied_from_drive_not_downloaded(tmp_path):
+    backend = FakeBackend(drive_cache={"gemma4:26b": 17_000_000_000})
+    mgr, bus = make(backend, tmp_path)
+    with bus.subscribe("state") as sub:
+        await mgr.start("L4", model="gemma4:26b")
+        details = [e.data["detail"] for e in sub.drain()]
+    fake = backend.server(mgr.handle).fake
+    assert mgr.model == "gemma4:26b" and mgr.state == S.READY
+    assert ("POST", "/api/pull") not in fake.requests  # nothing from the registry
+    assert "Copying gemma4:26b from Drive: 50%" in details
+    assert backend.saved == []
+    await mgr.stop()
+
+
+async def test_a_new_download_is_saved_to_drive_in_the_background(tmp_path):
+    backend = FakeBackend(drive_cache={})
+    mgr, bus = make(backend, tmp_path)
+    with bus.subscribe("toast") as sub:
+        await mgr.start("L4", model="gemma4:26b")
+        assert ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests
+        for _ in range(100):
+            if backend.saved:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+        texts = [e.data["text"] for e in sub.drain()]
+    assert backend.saved == ["gemma4:26b"] and any("Saved gemma4:26b to your Drive" in t for t in texts)
+    await mgr.stop()
+
+
+async def test_a_model_already_on_the_machine_isnt_copied_or_saved(tmp_path):
+    backend = FakeBackend(preinstalled_models=("qwen3:8b",), drive_cache={"qwen3:8b": 5})
+    mgr, _ = make(backend, tmp_path)
+    await mgr.start("L4", model="qwen3:8b")
+    await asyncio.sleep(0.05)
+    assert ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests and backend.saved == []
+    await mgr.stop()
+
+
+async def test_a_failing_cache_falls_back_to_the_registry(tmp_path):
+    backend = FakeBackend(drive_cache={"gemma4:26b": 5})
+
+    async def broken(handle, model):
+        raise RuntimeError("Drive is down")
+        yield  # pragma: no cover
+
+    backend.restore_model = broken
+    mgr, _ = make(backend, tmp_path)
+    await mgr.start("L4", model="gemma4:26b")
+    assert mgr.model == "gemma4:26b" and ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests
+    await mgr.stop()

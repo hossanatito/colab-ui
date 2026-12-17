@@ -91,6 +91,7 @@ class RuntimeManager:
         self._cancel_start = asyncio.Event()
         self._starting: asyncio.Task[Any] | None = None
         self._background: set[asyncio.Task[Any]] = set()  # the task inside start(), so stop() can cancel it
+        self._saves: set[asyncio.Task[Any]] = set()  # copies into the Drive cache, followed in the background
 
     # ------------------------------------------------------------ properties
     @property
@@ -218,6 +219,16 @@ class RuntimeManager:
         self.sm.to(S.PULLING, model)
         ok = False
         try:
+            installed = await self._installed(model)
+            if installed is False:  # a model already on the machine isn't copied again
+                restored = False
+                async for msg in self._restore(model):
+                    restored = restored or msg.get("status") == "success"
+                    yield msg
+                if restored and await self._installed(model):
+                    self.model = model
+                    await self._warm_up(model)
+                    return
             async with self.client(timeout=None) as client:
                 async with client.stream("POST", "/api/pull", json={"model": model, "stream": True}) as r:
                     if r.status_code >= 400:
@@ -236,10 +247,74 @@ class RuntimeManager:
             if not ok:
                 raise BackendError(f"Pull of {model} ended without success")
             self.model = model
+            if installed is False:  # newly downloaded: keep it for the next machine
+                self._save_to_cache(model)
             await self._warm_up(model)
         finally:
             if self.sm.state == S.PULLING:
                 self.sm.to(S.READY, self.model or (self.handle.gpu_name if self.handle else ""))
+
+    async def _installed(self, model: str) -> bool | None:
+        """Whether Ollama on the machine has ``model`` (None if it couldn't say)."""
+        try:
+            async with self.client(timeout=15) as client:
+                r = await client.get("/api/tags")
+                r.raise_for_status()
+                names = {m.get("name") for m in r.json().get("models", [])}
+        except (httpx.HTTPError, BackendError, ValueError) as exc:
+            log.debug("Listing models: %s", exc)
+            return None
+        return model in names or (":" not in model and f"{model}:latest" in names)
+
+    async def _restore(self, model: str) -> AsyncIterator[dict[str, Any]]:
+        """The model from the Drive cache, for backends that have one; any failure means "download it"."""
+        restore = getattr(self.backend, "restore_model", None)
+        if restore is None or self.handle is None:
+            return
+        shown = False
+        try:
+            async for msg in restore(self.handle, model):
+                if msg.get("total"):
+                    shown = True
+                    self.sm.to(S.PULLING, f"Copying {model} from Drive: "
+                                          f"{100 * msg.get('completed', 0) / msg['total']:.0f}%")
+                self.bus.publish("pull.progress", model=model, **msg)
+                yield msg
+        except Exception as exc:  # never let the cache stop a start: the registry still works
+            log.warning("Restoring %s from the Drive cache failed: %s", model, exc)
+        finally:
+            if shown and self.sm.state == S.PULLING:
+                self.sm.to(S.PULLING, model)
+
+    def _save_to_cache(self, model: str) -> None:
+        """After a download, copy the model into the Drive cache in the background (the machine does it)."""
+        save = getattr(self.backend, "save_model", None)
+        handle = self.handle
+        if save is None or handle is None:
+            return
+
+        async def run() -> None:
+            try:
+                result = await save(handle, model)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Saving %s to the Drive cache failed: %s", model, exc)
+                self.bus.publish("toast", level="warning", text=f"Couldn't keep {model} on Drive: {exc}")
+                return
+            if result is None:
+                return
+            log.info("Drive cache, %s: %s", model, result)
+            if result.startswith("DONE saved"):
+                self.bus.publish("toast", level="info", text=f"Saved {model} to your Drive. The next GPU copies "
+                                                              "it from there instead of downloading it.")
+            elif not result.startswith("DONE"):
+                self.bus.publish("toast", level="warning",
+                                 text=f"{model} wasn't saved to Drive: {result.split(' ', 1)[-1]}")
+
+        task = asyncio.get_running_loop().create_task(run(), name=f"cache-save:{model}")
+        self._saves.add(task)
+        task.add_done_callback(self._saves.discard)
 
     async def _warm_up(self, model: str) -> None:
         """Run the model once before saying Ready.
@@ -284,6 +359,8 @@ class RuntimeManager:
             await asyncio.shield(asyncio.ensure_future(self._release(handle, reason)))
 
     async def _release(self, handle: RuntimeHandle, reason: str) -> None:
+        for task in list(self._saves):  # the machine is going: nothing left to follow
+            task.cancel()
         try:
             await self.backend.release(handle)
         except Exception as exc:

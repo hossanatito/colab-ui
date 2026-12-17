@@ -17,6 +17,7 @@ from ..runtime.state import RuntimeState as S
 
 if TYPE_CHECKING:
     from ..controller import AppController, Snapshot
+    from ..drive_cache import CacheStatus
     from ..health import Check
 
 STATE_STYLE: dict[S, tuple[str, str]] = {
@@ -101,6 +102,23 @@ def header_html(snap: Snapshot, *, auto_start: bool) -> str:
         + _stat("Balance", balance, "Compute units left on your Colab plan")
         + "</div></div>"
     )
+
+
+# ---------------------------------------------------------------------------- model cache
+
+def cache_status_html(st: CacheStatus | None, note: str = "") -> str:
+    """The Drive cache's state on the Setup page."""
+    if st is None:
+        return f'<p class="cb-sub">{E(note)}</p>'
+    free = f" · {fmt_gb(st.free_bytes)} free on Drive" if st.free_bytes is not None else ""
+    if st.state == "ok":
+        names = ", ".join(st.models)
+        return (f'<p class="cb-sub"><b>{len(st.models)} model{"s" if len(st.models) != 1 else ""} cached</b> '
+                f"({fmt_gb(st.used_bytes)}){free}: {E(names)}</p>")
+    if st.state == "empty":
+        return (f'<p class="cb-sub"><b>Ready.</b> Nothing cached yet: the next model the GPU downloads is saved '
+                f"here{free}.</p>")
+    return f'<p class="cb-sub">⚠ {E(st.detail)}</p>'
 
 
 # ---------------------------------------------------------------------------- health

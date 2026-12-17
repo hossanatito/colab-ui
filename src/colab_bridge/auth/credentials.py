@@ -23,6 +23,8 @@ from ..backends.base import AuthExpired
 log = logging.getLogger(__name__)
 
 COLAB_SCOPE = "https://www.googleapis.com/auth/colaboratory"
+# Only files this app created: the model cache folder on Drive, nothing else in it.
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 NARROW_TOKEN_REUSE_S = 30 * 60  # tokens live 60 min; hand out a fresh one well before that
 
@@ -42,6 +44,7 @@ class ColabCredentials:
         self._creds: Any = None
         self.quota_project: str | None = None
         self._narrow: NarrowToken | None = None
+        self._drive: NarrowToken | None = None
         self._lock = asyncio.Lock()
 
     async def get(self) -> Any:
@@ -67,9 +70,21 @@ class ColabCredentials:
         self._narrow = NarrowToken(token, time.time(), expires_at)
         return self._narrow
 
+    async def drive_token(self) -> NarrowToken:
+        """A token for Drive files this app created (the model cache), reused for up to 30 minutes.
+
+        Raises :class:`AuthExpired` if the sign-in wasn't approved for Drive (the Setup step adds it)."""
+        creds = await self.get()
+        d = self._drive
+        if d is not None and time.time() - d.minted_at < NARROW_TOKEN_REUSE_S:
+            return d
+        token, expires_at = await asyncio.to_thread(_mint_narrow, creds, DRIVE_FILE_SCOPE)
+        self._drive = NarrowToken(token, time.time(), expires_at)
+        return self._drive
+
     def forget(self) -> None:
         """Drop cached credentials (after signing out or in again)."""
-        self._creds, self.quota_project, self._narrow = None, None, None
+        self._creds, self.quota_project, self._narrow, self._drive = None, None, None, None
 
 
 def _load_adc() -> tuple[Any, str | None]:
@@ -96,8 +111,8 @@ def _refresh(creds: Any) -> None:
         raise ConnectionError(f"Can't reach Google to refresh the sign-in: {exc}") from exc
 
 
-def _mint_narrow(creds: Any) -> tuple[str, float]:
-    """Exchange the refresh token for an access token with only the colaboratory scope."""
+def _mint_narrow(creds: Any, scope: str = COLAB_SCOPE) -> tuple[str, float]:
+    """Exchange the refresh token for an access token with only ``scope``."""
     from google.auth.exceptions import RefreshError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -107,10 +122,13 @@ def _mint_narrow(creds: Any) -> tuple[str, float]:
         raise AuthExpired("This Google credential can't be narrowed (no refresh token). Sign in again from the "
                           "Setup tab.")
     narrow = Credentials(token=None, refresh_token=refresh_token, client_id=creds.client_id,
-                         client_secret=creds.client_secret, token_uri=creds.token_uri, scopes=[COLAB_SCOPE])
+                         client_secret=creds.client_secret, token_uri=creds.token_uri, scopes=[scope])
     try:
         narrow.refresh(Request())
     except RefreshError as exc:
+        if scope != COLAB_SCOPE and "scope" in str(exc).lower():
+            raise AuthExpired("The Google sign-in doesn't include Drive access yet. Run the Setup step "
+                              "'Allow this app to use Colab and Drive' again.") from exc
         raise AuthExpired("Google sign-in expired or was revoked. Open the Setup tab to sign in again.") from exc
     expiry = getattr(narrow, "expiry", None)  # naive UTC datetime
     expires_at = expiry.replace(tzinfo=UTC).timestamp() if expiry else time.time() + 3600

@@ -24,7 +24,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -32,6 +32,7 @@ import httpx
 
 from ..auth.credentials import ColabCredentials
 from ..runtime.state import RuntimeState
+from . import colab_cache
 from .base import (
     AcceleratorOption,
     AuthExpired,
@@ -57,6 +58,9 @@ AGENT_READY_TIMEOUT_S = 900  # install + first start; ~40 s measured, generous f
 PROXY_TOKEN_MARGIN_S = 10 * 60  # refresh the runtime's proxy token when it has less than this left
 GB_PER_MIB = (1 << 20) / 1e9  # nvidia-smi reports MiB; the app shows decimal GB everywhere
 INSTALL_HEARTBEAT_S = 60  # keep the dead-man's switch fed while a slow install runs
+DRIVE_TOKEN_FILE = f"{REMOTE_DIR}/drive_token.json"
+DRIVE_TOKEN_EVERY_S = 20 * 60  # rewrite the machine's Drive token this often while the cache is on
+CACHE_STALL_S = 10 * 60  # give up on a cache job whose log hasn't moved for this long
 
 Sleep = Callable[[float], Awaitable[Any]]
 
@@ -268,6 +272,11 @@ class ColabBackend:
             await self._write_heartbeat(rt)
             m = await self._metrics(rt)
             await tunnel.ensure()
+            if handle.extra.get("drive_token_at") and time.time() - handle.extra["drive_token_at"] > DRIVE_TOKEN_EVERY_S:
+                try:  # a cache copy may still be running on the machine: keep its token fresh
+                    await self._write_drive_token(rt, handle)
+                except Exception as exc:
+                    log.warning("Couldn't renew the machine's Drive token: %s", exc)
         except (RuntimeGone, AuthExpired):
             raise
         except Exception as exc:
@@ -283,6 +292,80 @@ class ColabBackend:
             ram_total_gb=_num(m.get("ram_total_gb")),
             loaded_models=tuple(m.get("loaded") or ()),
         )
+
+    # ------------------------------------------------------------------ model cache on Drive
+    @property
+    def cache_on(self) -> bool:
+        return bool(getattr(self.settings, "drive_cache", False))
+
+    async def restore_model(self, handle: RuntimeHandle, model: str) -> AsyncIterator[dict[str, Any]]:
+        """Copy ``model`` from the Drive cache onto the machine, yielding pull-style progress.
+
+        Ends with ``{"status": "success"}`` if the model was restored; otherwise it just ends (not cached,
+        cache off, no Drive access) and the caller downloads the model as usual.
+        """
+        if not self.cache_on:
+            return
+        rt = handle.extra["rt"]
+        try:
+            await self._write_drive_token(rt, handle)
+        except (AuthExpired, BackendError) as exc:
+            log.warning("Drive cache skipped: %s", exc)
+            yield {"status": f"Drive cache skipped: {exc}"}
+            return
+        async for line in self._cache_job(rt, "restore", model):
+            if line.startswith("progress "):
+                done, total = (int(x) for x in line.split()[1:3])
+                yield {"status": "restoring from Drive", "completed": done, "total": total}
+            elif line.startswith("DONE"):
+                log.info("Restored %s from the Drive cache (%s)", model, line)
+                yield {"status": "success", "from_cache": True}
+                return
+            else:
+                log.info("Drive cache, %s: %s", model, line)
+                return
+
+    async def save_model(self, handle: RuntimeHandle, model: str) -> str | None:
+        """Copy ``model`` from the machine into the Drive cache; returns what happened, None if the cache is
+        off. Runs on the machine; this only follows it, so it can be left running in the background."""
+        if not self.cache_on:
+            return None
+        rt = handle.extra["rt"]
+        await self._write_drive_token(rt, handle)
+        result = "the copy stopped without a result"
+        async for line in self._cache_job(rt, "save", model):
+            if not line.startswith("progress "):
+                result = line
+        return result
+
+    async def _cache_job(self, rt: Any, cmd: str, model: str) -> AsyncIterator[str]:
+        """Run the cache job on the machine and yield its CACHE lines as they appear."""
+        tag = uuid.uuid4().hex[:8]
+        log_path, exit_path = f"{REL_DIR}/cache-{cmd}-{tag}.log", f"{REL_DIR}/cache-{cmd}-{tag}.exit"
+        await rt.launch(colab_cache.job(cmd, model, DRIVE_TOKEN_FILE), log=log_path, exit_file=exit_path)
+        seen, moved = 0, time.monotonic()
+        while True:
+            text = await self._read(rt, log_path) or ""
+            lines = [x[6:].strip() for x in text.splitlines() if x.startswith("CACHE ")]
+            for line in lines[seen:]:
+                yield line
+                if not line.startswith("progress "):
+                    return
+            if len(lines) > seen:
+                seen, moved = len(lines), time.monotonic()
+            elif await self._read(rt, exit_path):
+                yield "FAILED the cache job stopped: " + "\n".join(text.strip().splitlines()[-3:])
+                return
+            elif time.monotonic() - moved > CACHE_STALL_S:
+                yield f"FAILED no progress for {CACHE_STALL_S // 60} minutes"
+                return
+            await self._sleep(max(self._poll_s, 3.0))
+
+    async def _write_drive_token(self, rt: Any, handle: RuntimeHandle) -> None:
+        token = await self.creds.drive_token()
+        body = {"token": token.token, "expires_at": token.expires_at, "quota_project": self.creds.quota_project}
+        await self._upload(rt, json.dumps(body), f"{REL_DIR}/drive_token.json")
+        handle.extra["drive_token_at"] = time.time()
 
     async def _is_gone(self, handle: RuntimeHandle) -> bool:
         try:  # one quick look, no retries: the next heartbeat comes in 15 s anyway

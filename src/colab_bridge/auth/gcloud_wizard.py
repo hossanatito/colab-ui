@@ -31,6 +31,8 @@ ADC_SCOPES = (
     "https://www.googleapis.com/auth/colaboratory",
 )
 COLAB_API = "colaboratory.googleapis.com"
+DRIVE_API = "drive.googleapis.com"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"  # files this app created, nothing else
 WINGET_ID = "Google.CloudSDK"
 
 
@@ -139,7 +141,8 @@ class GcloudWizard:
             self._gcloud = find_gcloud()
         return self._gcloud
 
-    def steps(self, project: str, *, create_project: bool = True) -> list[Step]:
+    def steps(self, project: str, *, create_project: bool = True, drive: bool = False) -> list[Step]:
+        """The setup commands in order. ``drive`` adds what the model cache on Google Drive needs."""
         if not PROJECT_ID.fullmatch(project):
             # The ID ends up on gcloud.cmd's command line, and cmd.exe reads & | < > ^ itself.
             raise ValueError("A project ID is 6-30 lowercase letters, digits and hyphens, starting with a letter "
@@ -159,13 +162,20 @@ class GcloudWizard:
                               "nothing else.",
                               ("projects", "create", project, "--name=GC-Labs", "--set-as-default",
                                "--quiet")))
+        steps.append(Step("enable", "Turn on the Colab API", "Lets the project start and stop Colab runtimes.",
+                          ("services", "enable", COLAB_API, f"--project={project}", "--quiet")))
+        if drive:
+            steps.append(Step("drive_api", "Turn on the Drive API", "For the model cache: lets the GPU machine keep "
+                              "downloaded models in a folder on your Google Drive.",
+                              ("services", "enable", DRIVE_API, f"--project={project}", "--quiet")))
+        scopes = (*ADC_SCOPES, DRIVE_FILE_SCOPE) if drive else ADC_SCOPES
         steps += [
-            Step("enable", "Turn on the Colab API", "Lets the project start and stop Colab runtimes.",
-                 ("services", "enable", COLAB_API, f"--project={project}", "--quiet")),
-            Step("adc", "Allow this app to use Colab",
+            Step("adc", "Allow this app to use Colab and Drive" if drive else "Allow this app to use Colab",
                  "Opens the browser again to approve access. The app only ever uses this to manage Colab "
-                 "runtimes and read your email address.",
-                 ("auth", "application-default", "login", f"--scopes={','.join(ADC_SCOPES)}"), opens_browser=True),
+                 "runtimes and read your email address"
+                 + (", and to read and write the files it creates on your Drive (the model cache folder), "
+                    "not your other files." if drive else "."),
+                 ("auth", "application-default", "login", f"--scopes={','.join(scopes)}"), opens_browser=True),
             Step("quota", "Bill API calls to the project", "Required by Google for API calls; there's no charge.",
                  ("auth", "application-default", "set-quota-project", project, "--quiet")),
         ]

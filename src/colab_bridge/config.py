@@ -102,6 +102,9 @@ class Settings(BaseModel):
     # Off: standard. Only matters for models too big for the GPU, whose overflow runs from system memory.
     high_ram: bool = False
     local_ollama_url: str = "http://127.0.0.1:11434"
+    # Keep downloaded models in a folder on Google Drive, so a fresh machine copies them from there instead of
+    # downloading them again. Needs the Drive steps in Setup.
+    drive_cache: bool = False
     # When every GPU is taken: how long a start keeps asking (0 = until "Stop waiting"). No units are
     # spent while waiting.
     queue_wait_minutes: int = Field(30, ge=0, le=720)

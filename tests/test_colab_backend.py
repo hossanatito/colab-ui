@@ -56,6 +56,11 @@ class FakeRuntime:
         return self.files[path]
 
     async def launch(self, code, log, exit_file):
+        if "def restore(model)" in code:  # the Drive cache job: answer as the colab's script says
+            cmd = json.loads(json.loads(code.split("\n", 1)[0].split("=", 1)[1]))["cmd"]
+            self.colab.cache_jobs.append((cmd, code))
+            self.files[log] = "".join(f"CACHE {x}\n" for x in self.colab.cache_log[cmd]).encode()
+            return
         assert "AGENT READY" in code or "READY version=" in code
         self.launches += 1
         self.files[log] = self.agent_log.encode()
@@ -82,6 +87,8 @@ class FakeColab:
         self.deleted: list[str] = []
         self.started: list[tuple[str, float]] = []
         self.high_mem: list[bool] = []
+        self.cache_jobs: list[tuple[str, str]] = []
+        self.cache_log = {"restore": ["MISS this model isn't in the cache yet"], "save": ["DONE saved 1.0 GB"]}
 
     async def specs(self, eligible_only=True):
         rows = [("T4", "VARIANT_GPU", "SHAPE_STANDARD", True), ("T4", "VARIANT_GPU", "SHAPE_HIGHMEM", True),
@@ -154,6 +161,11 @@ class FakeCreds:
 
     async def narrow_token(self):
         return NarrowToken(TOKEN, time.time(), time.time() + 3600)
+
+    async def drive_token(self):
+        if self.error:
+            raise self.error
+        return NarrowToken("drive-token", time.time(), time.time() + 3600)
 
     def forget(self):
         pass
@@ -538,3 +550,76 @@ def test_a_plan_with_one_machine_shape_gets_that_shape():
     assert backend._high_mem("A100") is True  # the only A100 this plan offers
     backend.settings.high_ram = True
     assert backend._high_mem("L4") is False
+
+
+async def collect_restore(backend, handle, model="gemma4:26b"):
+    return [m async for m in backend.restore_model(handle, model)]
+
+
+async def test_drive_cache_is_left_alone_when_off():
+    backend, colab = make()
+    handle, _ = await provision(backend)
+    assert await collect_restore(backend, handle) == [] and await backend.save_model(handle, "m") is None
+    assert colab.cache_jobs == []
+
+
+async def test_drive_cache_restore_reports_progress_and_success():
+    colab = FakeColab()
+    colab.cache_log["restore"] = ["progress 0 2000", "progress 1000 2000", "DONE restored 0.0 GB"]
+    backend, _ = make(colab, drive_cache=True)
+    handle, _ = await provision(backend)
+    msgs = await collect_restore(backend, handle)
+    assert msgs == [{"status": "restoring from Drive", "completed": 0, "total": 2000},
+                    {"status": "restoring from Drive", "completed": 1000, "total": 2000},
+                    {"status": "success", "from_cache": True}]
+    rt = colab.live[handle.runtime_id]
+    token = json.loads(rt.files[f"{REL_DIR}/drive_token.json"])
+    assert token["token"] == "drive-token" and token["quota_project"] == "gc-labs-test"
+    cmd, code = colab.cache_jobs[0]
+    assert cmd == "restore" and '\\"model\\": \\"gemma4:26b\\"' in code.split("\n", 1)[0]
+
+
+async def test_drive_cache_miss_and_save():
+    colab = FakeColab()
+    backend, _ = make(colab, drive_cache=True)
+    handle, _ = await provision(backend)
+    assert await collect_restore(backend, handle) == []  # not cached: the caller downloads it
+    assert await backend.save_model(handle, "gemma4:26b") == "DONE saved 1.0 GB"
+
+
+async def test_drive_cache_without_drive_access_is_skipped():
+    from colab_bridge.backends.base import AuthExpired
+    backend, colab = make(drive_cache=True)
+    handle, _ = await provision(backend)
+    backend.creds.error = AuthExpired("no Drive scope")
+    msgs = await collect_restore(backend, handle)
+    assert msgs and "skipped" in msgs[0]["status"] and colab.cache_jobs == []
+
+
+async def test_a_cache_job_that_dies_is_reported():
+    colab = FakeColab()
+    colab.cache_log["save"] = ["progress 0 10"]
+    backend, _ = make(colab, drive_cache=True)
+    handle, _ = await provision(backend)
+    rt = colab.live[handle.runtime_id]
+    real_launch = rt.launch
+
+    async def launch(code, log, exit_file):
+        await real_launch(code, log, exit_file)
+        rt.files[exit_file] = b"1"
+
+    rt.launch = launch
+    assert (await backend.save_model(handle, "m")).startswith("FAILED the cache job stopped")
+
+
+async def test_heartbeat_renews_the_machines_drive_token():
+    backend, colab = make(drive_cache=True)
+    handle, _ = await provision(backend)
+    await collect_restore(backend, handle)
+    rt = colab.live[handle.runtime_id]
+    rt.files.pop(f"{REL_DIR}/drive_token.json")
+    await backend.heartbeat(handle)
+    assert f"{REL_DIR}/drive_token.json" not in rt.files  # still fresh
+    handle.extra["drive_token_at"] -= colab_mod.DRIVE_TOKEN_EVERY_S + 1
+    await backend.heartbeat(handle)
+    assert f"{REL_DIR}/drive_token.json" in rt.files
