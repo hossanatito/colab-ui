@@ -174,7 +174,7 @@ async def test_wizard_steps_and_redacted_output():
     wiz = GcloudWizard(runner, gcloud="/usr/bin/gcloud")
     steps = wiz.steps("gc-labs-abc123")
     assert [s.key for s in steps] == ["login", "project", "enable", "adc", "quota"]
-    assert [s.key for s in wiz.steps("p", create_project=False)] == ["login", "enable", "adc", "quota"]
+    assert [s.key for s in wiz.steps("gc-labs-abc123", create_project=False)] == ["login", "enable", "adc", "quota"]
     adc = next(s for s in steps if s.key == "adc")
     assert "colaboratory" in adc.command_line() and adc.opens_browser
     assert '"--scopes=openid,' in adc.command_line()  # quoted: PowerShell splits bare commas
@@ -188,7 +188,7 @@ async def test_wizard_steps_and_redacted_output():
 async def test_wizard_without_gcloud_offers_install(monkeypatch):
     monkeypatch.setattr("colab_bridge.auth.gcloud_wizard.find_gcloud", lambda: None)
     wiz = GcloudWizard(FakeGcloud({}))
-    steps = wiz.steps("p")
+    steps = wiz.steps("gc-labs-abc123")
     assert steps[0].key == "install" and steps[0].program == "winget"
     out = [line async for line in wiz.run(steps[1])]
     assert out[-1].startswith("[failed: gcloud not found")

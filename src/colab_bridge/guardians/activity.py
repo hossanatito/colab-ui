@@ -13,6 +13,9 @@ import time
 from collections.abc import Callable, Iterator
 
 Clock = Callable[[], float]
+# A request in flight keeps the GPU "busy" only while it shows signs of life (streamed bytes touch
+# the tracker). One stuck for this long, e.g. a client that stopped reading, no longer does.
+STALL_SECONDS = 30 * 60
 
 
 class ActivityTracker:
@@ -42,6 +45,7 @@ class ActivityTracker:
 
     def idle_seconds(self) -> float:
         """0 while anything is in flight, otherwise seconds since the last activity ended."""
-        if self.in_flight:
+        quiet = max(0.0, self._clock() - self.last_activity)
+        if self.in_flight and quiet < STALL_SECONDS:
             return 0.0
-        return max(0.0, self._clock() - self.last_activity)
+        return quiet

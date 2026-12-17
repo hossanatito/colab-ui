@@ -37,12 +37,19 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class RedactingFormatter(logging.Formatter):
+    """Redacts the finished line, so tracebacks and exception text (which a filter never sees) are clean too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
+
 def setup_logging(level: int = logging.INFO, to_console: bool | None = None) -> None:
     root = logging.getLogger()
     if getattr(root, "_colab_bridge_configured", False):
         return
     root.setLevel(level)
-    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    fmt = RedactingFormatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s")
     redactor = RedactingFilter()
 
     file_handler = RotatingFileHandler(

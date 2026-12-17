@@ -22,6 +22,7 @@ import contextlib
 import errno
 import json
 import logging
+import re
 import socket
 import time
 from collections.abc import AsyncIterator
@@ -56,6 +57,9 @@ DROP_REQUEST_HEADERS = HOP_BY_HOP | {"host", "authorization", "x-api-key", "cont
 DROP_RESPONSE_HEADERS = HOP_BY_HOP | {"content-length", "server", "date"}
 CACHED_GETS = frozenset({"/api/tags", "/api/version", "/v1/models"})
 OLLAMA_BANNER = "Ollama is running"
+# Ollama and OpenAI paths, model names included (hf.co/user/model:Q4_K_M): nothing that needs decoding.
+SAFE_PATH = re.compile(r"/[A-Za-z0-9._~:@+\-/]*")
+SAFE_HEADER_LIST = re.compile(r"[A-Za-z0-9\-]+(\s*,\s*[A-Za-z0-9\-]+)*")
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=20.0, read=None, write=120.0, pool=20.0)
 
 
@@ -190,12 +194,15 @@ class ProxyApp:
         return AccessPolicy(api_key=self.ctrl.api_key, require_key=s.require_api_key,
                             allowed_origins=[*s.allowed_origins, *ui, *self.extra_origins])
 
-    def _cors(self, policy: AccessPolicy, origin: str | None) -> dict[str, str]:
+    def _cors(self, policy: AccessPolicy, origin: str | None, requested: str | None = None) -> dict[str, str]:
         if not origin or not policy.origin_allowed(origin):
             return {}
+        # Echo what an allowed page asks for (the OpenAI SDKs send x-stainless-* headers), else the basics.
+        allow = requested if requested and SAFE_HEADER_LIST.fullmatch(requested) else \
+            "Authorization, Content-Type, x-api-key"
         return {"Access-Control-Allow-Origin": origin, "Vary": "Origin",
                 "Access-Control-Allow-Methods": ", ".join(ALL_METHODS),
-                "Access-Control-Allow-Headers": "Authorization, Content-Type, x-api-key",
+                "Access-Control-Allow-Headers": allow,
                 "Access-Control-Max-Age": "600"}
 
     def _upstream(self) -> httpx.AsyncClient:
@@ -235,14 +242,20 @@ class ProxyApp:
         method, path = request.method, request.url.path
         headers = request.headers
         origin = headers.get("origin")
+        openai = path.startswith("/v1/")
+        # One path for checking, classifying and forwarding: anything that could be read two ways
+        # ("//x/api/chat", an encoded "?", "..") is refused rather than normalised.
+        if not SAFE_PATH.fullmatch(path) or "//" in path or "/./" in path or "/../" in path or path.endswith(
+                ("/.", "/..")):
+            return error_response(openai, 400, "Malformed request path")
         policy = self.policy
         denied = policy.check(method=method, path=path, host=headers.get("host"), origin=origin,
-                              authorization=headers.get("authorization"), x_api_key=headers.get("x-api-key"))
-        openai = path.startswith("/v1/")
+                              authorization=headers.get("authorization"), x_api_key=headers.get("x-api-key"),
+                              fetch_site=headers.get("sec-fetch-site"))
         if denied:
             log.info("Refused %s %s from %s: %s", method, path, headers.get("user-agent"), denied.message)
             return error_response(openai, denied.status, denied.message)
-        cors = self._cors(policy, origin)
+        cors = self._cors(policy, origin, headers.get("access-control-request-headers"))
         if method == "OPTIONS":
             return Response(status_code=204, headers=cors)
         if path == "/" and method in ("GET", "HEAD"):
@@ -256,6 +269,8 @@ class ProxyApp:
             return error_response(openai, 413, f"Request body is larger than {MAX_BODY >> 20} MB", headers=cors)
 
         info = inspect_request(path, body, headers.get("content-type"))
+        if method != "POST" and info.kind is not Kind.META:
+            info.kind = Kind.META  # only a POST runs a model: a GET to /api/chat must not wake or keep the GPU
         client = client_name(headers.get("user-agent"))
         ex = Exchange(self, method, path, info, client)
         response: Response | None = None
@@ -330,7 +345,7 @@ class ProxyApp:
     # ------------------------------------------------------------ forwarding
     async def _open(self, request: Request, body: bytes) -> httpx.Response:
         client = self._upstream()
-        url = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        url = request.url.path + (f"?{request.url.query}" if request.url.query else "")  # path checked in handle()
         req = client.build_request(request.method, url, headers=self._forward_headers(request), content=body)
         return await client.send(req, stream=True)
 
@@ -372,7 +387,14 @@ class ProxyApp:
         ex.tap = StreamTap(resp.headers.get("content-type"), ex.started)
         try:
             async for chunk in resp.aiter_raw():
-                ex.tap.feed(chunk, time.perf_counter())
+                try:
+                    ex.tap.feed(chunk, time.perf_counter())
+                except Exception as exc:  # the tap only reads along: a parse bug must never break the client's stream
+                    if not ex.error:
+                        ex.error = f"tap: {exc!r}"[:200]
+                        log.warning("Couldn't read the stream for %s %s: %r", ex.method, ex.path, exc)
+                if ex._active:
+                    self.ctrl.activity.touch()  # still producing: not idle, not stalled
                 yield chunk
         except httpx.TransportError as exc:
             ex.error = f"upstream stream broke: {exc!r}"

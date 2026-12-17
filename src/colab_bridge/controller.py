@@ -217,6 +217,7 @@ class AppController:
         """Download ``tag`` onto the running GPU, yielding Ollama's progress messages."""
         with self.activity.active():
             async for progress in self.runtime.pull(tag):
+                self.activity.touch()
                 yield progress
 
     async def start(self) -> None:

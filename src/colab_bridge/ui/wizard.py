@@ -97,7 +97,10 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     wiz: GcloudWizard = ui.wiz
 
     def steps_for(project: str, existing: bool):
-        return wiz.steps(project.strip(), create_project=not existing)
+        try:
+            return wiz.steps(project.strip(), create_project=not existing)
+        except ValueError as exc:
+            raise gr.Error(str(exc)) from exc
 
     async def check(project: str, existing: bool) -> tuple[str, Any, Any, Any, Any]:
         account = await wiz.current_account()

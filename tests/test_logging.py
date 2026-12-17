@@ -17,3 +17,16 @@ def test_filter_rewrites_record():
     rec = logging.LogRecord("x", logging.INFO, __file__, 1, "token %s", ("ya29.secretvalue",), None)
     RedactingFilter().filter(rec)
     assert "secretvalue" not in rec.getMessage()
+
+
+def test_formatter_redacts_tracebacks():
+    import logging
+
+    from colab_bridge.logging_setup import RedactingFormatter
+    try:
+        raise RuntimeError("upstream said: Bearer ya29.secret-token-value")
+    except RuntimeError:
+        import sys
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", None, sys.exc_info())
+    out = RedactingFormatter("%(message)s").format(record)
+    assert "secret-token-value" not in out and "Traceback" in out

@@ -144,6 +144,7 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
                         if ev.kind in ("retry-pull", "retry-no-think"):
                             retry = ev.kind
                             break
+                        ctrl.activity.touch()  # still producing: not idle, not stalled
                         if ev.kind in ("thinking", "content") and first is None:
                             first = time.perf_counter()
                         if ev.kind == "thinking":

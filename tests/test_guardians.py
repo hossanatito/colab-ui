@@ -51,9 +51,11 @@ async def test_idle_warns_then_stops_and_new_activity_cancels(make_ctrl):
     await ctrl.idle.tick()
     assert topics(sub) == ["idle.cancelled"]
 
-    ctrl.activity.begin()  # long generation in flight
-    clock.advance(3600)
-    await ctrl.idle.tick()
+    ctrl.activity.begin()  # long generation in flight, streaming as it goes
+    for _ in range(12):
+        clock.advance(5 * 60)
+        ctrl.activity.touch()
+        await ctrl.idle.tick()
     assert ctrl.runtime.ready
     ctrl.activity.end()
     clock.advance(15 * 60)
@@ -160,3 +162,14 @@ async def test_guardians_runner_survives_errors(make_ctrl):
     await asyncio.sleep(0.1)
     await g.stop()
     assert len(calls) >= 3
+
+
+def test_a_stalled_request_stops_holding_the_gpu_awake():
+    from colab_bridge.guardians.activity import STALL_SECONDS, ActivityTracker
+    now = [0.0]
+    a = ActivityTracker(clock=lambda: now[0])
+    a.begin()
+    now[0] = STALL_SECONDS - 1
+    assert a.idle_seconds() == 0.0  # in flight and recent: busy
+    now[0] = STALL_SECONDS + 60
+    assert a.idle_seconds() == STALL_SECONDS + 60  # a client that stopped reading no longer counts
