@@ -111,16 +111,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.accel.input(on_accel, ui.accel, ui.model)
     ui.accel.change(presets_for, ui.accel, ui.model)
 
-    async def start(accel: str, model: str) -> None:
+    async def start(accel: str, model: str, num_ctx: int | None) -> None:
         try:
-            ctrl.launch_start(accel, model or None)
+            ctrl.launch_start(accel, model or None, _ctx(num_ctx))
         except BackendError as exc:
             raise gr.Error(str(exc)) from None
         if model:
             ctrl.update_settings(default_model=model)
         gr.Info("Starting the GPU. This usually takes 2-4 minutes; the top bar shows progress.")
 
-    ui.start_btn.click(start, [ui.accel, ui.model], None)
+    ui.start_btn.click(start, [ui.accel, ui.model, ui.num_ctx], None)
 
     async def stop() -> None:
         if ctrl.runtime.handle is None and not ctrl.runtime.state.is_busy:
@@ -137,15 +137,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.stop_btn.click(stop, None, None)
     ui.cancel_btn.click(lambda: ctrl.runtime.cancel_start(), None, None)
 
-    async def load_model(model: str):
-        model = (model or "").strip()
+    async def load_model(model: str, num_ctx: int | None = None):
+        """Download ``model`` and load it with the chat's context length (``num_ctx``)."""
+        model, num_ctx = (model or "").strip(), _ctx(num_ctx)
         if not model:
             raise gr.Error("Choose or type a model first.")
         ctrl.update_settings(default_model=model)
         if not ctrl.runtime.ready:
             if ctrl.runtime.handle is None and not ctrl.runtime.state.is_busy:
                 try:
-                    ctrl.launch_start(ctrl.settings.accelerator, model)
+                    ctrl.launch_start(ctrl.settings.accelerator, model, num_ctx)
                 except BackendError as exc:
                     raise gr.Error(str(exc)) from None
                 yield f"Starting the GPU, then downloading **{views.safe_md(model)}**..."
@@ -155,7 +156,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         shown = views.safe_md(model)
         yield f"Downloading **{shown}**..."
         try:
-            async for p in ctrl.pull_model(model):
+            async for p in ctrl.pull_model(model, num_ctx):
                 if p.get("total"):
                     pct = 100 * p.get("completed", 0) / p["total"]
                     yield f"Downloading **{shown}**: {pct:.0f}% of {views.fmt_gb(p['total'])}"
@@ -164,10 +165,10 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         except BackendError as exc:
             yield f"⚠ {views.safe_md(str(exc))}"
             return
-        yield f"**{shown}** is ready."
+        yield f"**{shown}** is ready" + (f", with a {views.context_label(num_ctx)} context." if num_ctx else ".")
 
     ui.load_model_fn = load_model
-    ui.load_btn.click(load_model, ui.model, ui.pull_status)
+    ui.load_btn.click(load_model, [ui.model, ui.num_ctx], ui.pull_status)
 
     # ---- protections: each control saves its own setting
     def saver(name: str, convert=lambda v: v):
@@ -213,3 +214,11 @@ def button_states(ctrl: AppController) -> tuple[Any, Any, Any, Any, Any]:
             gr.update(visible=st is S.QUEUED),
             gr.update(visible=idle),
             gr.update(visible=st is S.READY))
+
+
+def _ctx(num_ctx: Any) -> int | None:
+    """The context length a dropdown sent, as tokens (None: Ollama's default)."""
+    try:
+        return int(num_ctx) or None
+    except (TypeError, ValueError):
+        return None

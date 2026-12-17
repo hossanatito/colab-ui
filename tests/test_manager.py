@@ -309,3 +309,19 @@ async def test_a_failing_cache_falls_back_to_the_registry(tmp_path):
     await mgr.start("L4", model="gemma4:26b")
     assert mgr.model == "gemma4:26b" and ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests
     await mgr.stop()
+
+
+async def test_model_is_loaded_with_the_chosen_context(tmp_path):
+    backend = FakeBackend()
+    mgr, bus = make(backend, tmp_path)
+    with bus.subscribe("state") as sub:
+        handle = await mgr.start("L4", model="qwen3:8b", num_ctx=32768)
+        details = [e.data.get("detail", "") for e in sub.drain()]
+    assert backend.server(handle).fake.loaded_ctx == 32768 and mgr.num_ctx == 32768
+    assert "Warming up qwen3:8b with a 32k context" in details
+    # Loading it again at another length reloads it at that length
+    async for _ in mgr.pull("qwen3:8b", num_ctx=8192):
+        pass
+    assert backend.server(handle).fake.loaded_ctx == 8192 and mgr.num_ctx == 8192
+    await mgr.stop()
+    assert mgr.num_ctx is None

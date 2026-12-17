@@ -127,6 +127,10 @@ More in the chat:
   with a summary of this one.
 - **Export** saves the open chat as Markdown; **Export all chats** saves a zip with every chat as
   Markdown, all of them as JSON, and their files.
+- **Select** (next to *Chats*) puts a tick box on each chat: tick some and press **Delete**, or
+  **Select all**. **Delete all chats** clears the whole history, including chats from your apps.
+- Deleting, emptying the Drive cache, signing out and making a new API key ask first, in the app's
+  own dialog. **Cancel** has the focus, so Enter never deletes by accident; Escape cancels.
 
 The top bar shows the state, GPU, memory use, last speed, session time, **units used this session**
 and your **balance** with the hours it lasts at the current rate.
@@ -136,8 +140,8 @@ and your **balance** with the hours it lasts at the current rate.
 - Cards for each GPU your account can use: its strength (five bars, *Basic* to *Maximum*), memory,
   bandwidth, units per hour and the hours your balance buys. Hover a GPU's name for the full card name.
 - A table of models for the chosen GPU at the chosen context length, with memory needed, whether it
-  fits (or the longest context that does) and estimated speed. Click a row and press **Load selected model**: it switches to Chat and
-  downloads the model.
+  fits (or the longest context that does) and estimated speed. Click a row and press **Load selected model**: it switches to Chat with that model and context
+  length, downloads the model and loads it with that context window (or starts the GPU first).
 - **Run speed test** (shown while a GPU is ready) measures the real speed of the loaded model on your GPU and saves it. Your
   results then appear next to the estimates.
 

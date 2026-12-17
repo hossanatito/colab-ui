@@ -92,13 +92,14 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.guide_fit.select(select, ui.guide_fit, [ui.guide_selected, ui.guide_sel_md])
 
-    def use_selected(tag: str | None) -> tuple[Any, Any, str]:
+    def use_selected(tag: str | None, num_ctx: int) -> tuple[Any, Any, Any, str]:
+        """Switch to Chat with the table's model and context length, which the download then loads."""
         if not tag:
             raise gr.Error("Click a model in the table first.")
-        return gr.update(value=tag), gr.Tabs(selected="chat"), "chat"
+        return gr.update(value=tag), gr.update(value=num_ctx), gr.Tabs(selected="chat"), "chat"
 
-    ui.guide_load.click(use_selected, ui.guide_selected, [ui.model, ui.tabs, ui.nav]).then(
-        ui.load_model_fn, ui.model, ui.pull_status)
+    ui.guide_load.click(use_selected, [ui.guide_selected, ui.guide_ctx], [ui.model, ui.num_ctx, ui.tabs, ui.nav]).then(
+        ui.load_model_fn, [ui.model, ui.num_ctx], ui.pull_status)
 
     async def run_speed(model: str):
         """Tests the model loaded on the GPU, not the table's selection (which may not be downloaded)."""

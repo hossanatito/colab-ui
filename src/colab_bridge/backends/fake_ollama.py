@@ -31,6 +31,7 @@ class FakeOllama:
         self.loaded: str | None = None
         self.requests: list[tuple[str, str]] = []  # (method, path) log for assertions
         self.last_chat: dict[str, Any] | None = None  # body of the latest /api/chat request
+        self.loaded_ctx: int | None = None  # num_ctx of the latest generate or chat (None: the default)
         self.app = self._build()
 
     # ------------------------------------------------------------ helpers
@@ -153,6 +154,7 @@ class FakeOllama:
         async def chat(request: Request) -> Response:
             body = await request.json()
             fake.last_chat = body
+            fake.loaded_ctx = (body.get("options") or {}).get("num_ctx")
             model = body.get("model", "")
             if err := fake._missing(model):
                 return err
@@ -186,6 +188,7 @@ class FakeOllama:
         @app.post("/api/generate")
         async def generate(request: Request) -> Response:
             body = await request.json()
+            fake.loaded_ctx = (body.get("options") or {}).get("num_ctx")
             model = body.get("model", "")
             if err := fake._missing(model):
                 return err

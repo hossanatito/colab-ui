@@ -97,3 +97,19 @@ def test_fixed_choice_dropdowns_cannot_be_typed_into(make_ctrl):
             assert dd.filterable and dd.allow_custom_value
         else:
             assert dd.filterable is False, label
+
+
+def test_confirmations_use_the_app_dialog_not_the_browser(make_ctrl):
+    from colab_bridge.ui.theme import HEAD, ask_js
+
+    assert "window.cbAsk" in HEAD and "textContent" in HEAD and "innerHTML = '<div" in HEAD
+    js = ask_js("tid, q, ok", '"Delete?"', '"Gone for good."', '"Delete"')
+    assert js == ('async (tid, q, ok) => {  return [tid, q, await window.cbAsk({title: "Delete?", '
+                  'text: "Gone for good.", ok: "Delete"})]; }')
+    with build_ui(make_ctrl()) as demo:
+        pass
+    scripts = [fn.js for fn in demo.fns.values() if getattr(fn, "js", None)]
+    assert not any("confirm(" in s for s in scripts)
+    asks = [s for s in scripts if "cbAsk" in s]
+    # delete one chat, delete chosen chats, delete all chats, empty the Drive cache, sign out, new API key
+    assert len(asks) == 6

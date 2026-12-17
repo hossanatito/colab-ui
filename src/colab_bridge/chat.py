@@ -138,11 +138,11 @@ def prepare_edit(ctrl: AppController, thread_id: int, n: int) -> Message:
     return msg
 
 
-async def ensure_gpu(ctrl: AppController, model: str | None) -> AsyncIterator[ChatEvent]:
+async def ensure_gpu(ctrl: AppController, model: str | None, num_ctx: int | None = None) -> AsyncIterator[ChatEvent]:
     if ctrl.runtime.ready:
         return
     yield ChatEvent("status", "Starting the GPU (usually 2-4 minutes)...")
-    await ctrl.wake.ensure_ready(UI_CLIENT, model=model, from_ui=True, wait_s=WAKE_WAIT_S)
+    await ctrl.wake.ensure_ready(UI_CLIENT, model=model, from_ui=True, wait_s=WAKE_WAIT_S, num_ctx=num_ctx)
 
 
 async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str, opts: ChatOptions,
@@ -167,7 +167,7 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
         ctrl.store.add_message(thread_id, "user", user_text, model=opts.model, attachments=files)
 
     try:
-        async for ev in ensure_gpu(ctrl, opts.model):
+        async for ev in ensure_gpu(ctrl, opts.model, opts.num_ctx):
             yield ev
     except (WakeRefused, WakeFailed) as exc:
         yield ChatEvent("error", f"The GPU didn't start: {exc}", thread_id)
@@ -221,7 +221,7 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
                     continue
                 yield ChatEvent("status", f"Downloading {opts.model} to the GPU...", thread_id)
                 try:
-                    async for p in ctrl.pull_model(opts.model):
+                    async for p in ctrl.pull_model(opts.model, opts.num_ctx):
                         if p.get("total"):
                             pct = 100 * p.get("completed", 0) / p["total"]
                             yield ChatEvent("status", f"Downloading {opts.model}: {pct:.0f}%", thread_id)
@@ -296,7 +296,7 @@ async def stream_summary(ctrl: AppController, thread_id: int, opts: ChatOptions)
         yield ChatEvent("error", "That chat no longer exists.")
         return
     try:
-        async for ev in ensure_gpu(ctrl, opts.model):
+        async for ev in ensure_gpu(ctrl, opts.model, opts.num_ctx):
             yield ev
     except (WakeRefused, WakeFailed, TimeoutError) as exc:
         yield ChatEvent("error", f"The GPU didn't start: {exc}")

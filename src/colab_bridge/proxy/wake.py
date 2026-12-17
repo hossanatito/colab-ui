@@ -71,7 +71,8 @@ class WakeController:
     def starting(self) -> bool:
         return self.ctrl.runtime.state in STARTING or (self._task is not None and not self._task.done())
 
-    def begin(self, client: str, *, model: str | None = None, from_ui: bool = False) -> None:
+    def begin(self, client: str, *, model: str | None = None, from_ui: bool = False,
+              num_ctx: int | None = None) -> None:
         """Start the GPU if it's off (after :meth:`check`). Returns at once."""
         if self.ctrl.runtime.ready or self.starting:
             return
@@ -81,19 +82,19 @@ class WakeController:
         text = ("Starting the GPU (usually 2-4 minutes)..." if from_ui
                 else f"GPU starting because {client} sent a request")
         self.ctrl.bus.publish("toast", level="info", text=text)
-        self._task = asyncio.create_task(self._start(model), name="wake-start")
+        self._task = asyncio.create_task(self._start(model, num_ctx), name="wake-start")
         self._task.add_done_callback(lambda _t: self._changed.set())
 
-    async def _start(self, model: str | None) -> None:
+    async def _start(self, model: str | None, num_ctx: int | None = None) -> None:
         try:
-            await self.ctrl.start_runtime(model=model)
+            await self.ctrl.start_runtime(model=model, num_ctx=num_ctx)
         except (BackendError, asyncio.CancelledError) as exc:
             log.warning("Wake start failed: %s", exc)
         except Exception:
             log.exception("Wake start failed")
 
     async def ensure_ready(self, client: str, *, model: str | None = None, from_ui: bool = False,
-                           wait_s: float | None = None) -> None:
+                           wait_s: float | None = None, num_ctx: int | None = None) -> None:
         """Return once the GPU is READY, starting it if allowed.
 
         Raises :class:`WakeRefused`, :class:`WakeFailed`, or ``TimeoutError`` after ``wait_s``.
@@ -102,7 +103,7 @@ class WakeController:
             return
         if self.ctrl.runtime.state is S.STOPPING:  # let the release finish, then start fresh
             await self._wait(lambda: self.ctrl.runtime.state is not S.STOPPING, wait_s)
-        self.begin(client, model=model, from_ui=from_ui)
+        self.begin(client, model=model, from_ui=from_ui, num_ctx=num_ctx)
         await self._wait(lambda: self.ctrl.runtime.ready or not self.starting, wait_s)
         if not self.ctrl.runtime.ready:
             raise WakeFailed(self.ctrl.runtime.sm.detail or f"GPU didn't start ({self.ctrl.runtime.state})")

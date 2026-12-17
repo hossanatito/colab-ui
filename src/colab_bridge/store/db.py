@@ -205,6 +205,25 @@ class HistoryStore:
         self._run("DELETE FROM threads WHERE id=?", (thread_id,))
         return files
 
+    def delete_threads(self, thread_ids: Iterable[int]) -> list[str]:
+        """Delete several chats at once, all or none; returns the paths of the files sent in them."""
+        ids = sorted({int(t) for t in thread_ids})
+        with self._lock:  # an external client's next turn can't land in a chat between the two steps
+            files = [f for t in ids for f in self.attachment_paths(t)]
+            self._tx([("DELETE FROM threads WHERE id=?", (t,)) for t in ids])
+        return files
+
+    def count_threads(self) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM threads")
+        return int(row["n"]) if row else 0
+
+    def delete_all_threads(self) -> list[str]:
+        """Delete every chat, from the dashboard and from apps; returns the paths of the files sent in them."""
+        with self._lock:
+            files = self.attachment_paths()
+            self._run("DELETE FROM threads")
+        return files
+
     def attachment_paths(self, thread_id: int | None = None) -> list[str]:
         """Files referenced by one chat's messages (or by every chat)."""
         sql = "SELECT attachments FROM messages WHERE attachments IS NOT NULL"
