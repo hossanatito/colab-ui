@@ -4,6 +4,7 @@ The only page that shows the local API: the chat page stays about chatting."""
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ import gradio as gr
 from ..config import logs_dir
 from ..logging_setup import redact
 from . import views
+from .theme import ask_js
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -43,6 +45,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             with gr.Row():
                 ui.show_key = gr.Checkbox(label="Show key", value=False, visible=s.require_api_key)
                 ui.rotate_key = gr.Button("New key", size="sm", visible=s.require_api_key, scale=0, min_width=100)
+                ui.rotate_ok = gr.Checkbox(value=False, visible=False)  # the confirm dialog's answer
             with gr.Accordion("Access", open=False, elem_classes="cb-nested"):
                 ui.require_key = gr.Checkbox(label="Require API key", value=s.require_api_key,
                                              info="Turn off only for clients that can't send one. Any program on "
@@ -54,7 +57,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
         with gr.Column(scale=3, min_width=320, elem_classes="cb-panel"):
             gr.HTML('<p class="cb-h">Connect an app</p><p class="cb-sub">Settings to paste, filled in with your '
                     "address, key and model.</p>")
-            ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0])
+            ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0],
+                                            filterable=False)
             code, lang = views.client_snippet(views.CLIENTS[0], url, "<filled in when the page loads>"
                                               if s.require_api_key else None, s.default_model)
             ui.snippet = gr.Code(value=code, language=lang, interactive=False, show_label=False)
@@ -92,12 +96,18 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     # ---- the local API's key and access
     ui.show_key.change(lambda show: gr.update(type="text" if show else "password"), ui.show_key, ui.api_key)
 
-    def rotate() -> Any:
+    def rotate(ok: bool) -> Any:
+        if not ok:
+            return gr.update()
         key = ctrl.rotate_api_key()
         gr.Info("New API key created. Update it in your apps; the old one no longer works.")
         return gr.update(value=key)
 
-    ui.rotate_key.click(rotate, None, ui.api_key).then(snippet, [ui.snippet_client, ui.model], ui.snippet)
+    ui.rotate_key.click(
+        rotate, ui.rotate_ok, ui.api_key, show_progress="hidden",
+        js=ask_js("ok", json.dumps("Make a new API key?"),
+                  json.dumps("The current key stops working at once. Apps that use it need the new one."),
+                  json.dumps("Make new key"))).then(snippet, [ui.snippet_client, ui.model], ui.snippet)
 
     def require_key(on: bool):
         ctrl.update_settings(require_api_key=bool(on))

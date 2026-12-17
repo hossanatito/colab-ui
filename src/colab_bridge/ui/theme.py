@@ -184,8 +184,70 @@ def _font_faces() -> str:
     )
 
 
+# The app's own "are you sure?" dialog, in place of the browser's confirm(): it matches the app, light or dark,
+# and says what will happen. ``cbAsk({title, text, ok, cancel, danger})`` resolves to true or false; Gradio
+# waits for it in an event's ``js``. Text goes in with textContent, never as HTML. Escape, the Cancel button
+# and a click outside cancel; Tab stays inside; focus starts on Cancel so Enter never deletes by accident,
+# and goes back where it was afterwards.
+ASK_SCRIPT = """<script>
+window.cbAsk = (o) => new Promise((resolve) => {
+  o = o || {};
+  const back = document.activeElement;
+  const root = document.createElement('div');
+  root.className = 'cb-dialog-backdrop';
+  root.innerHTML = '<div class="cb-dialog" role="alertdialog" aria-modal="true" aria-labelledby="cb-dialog-title"'
+    + ' aria-describedby="cb-dialog-text"><h2 id="cb-dialog-title"></h2><p id="cb-dialog-text"></p>'
+    + '<div class="cb-dialog-actions"><button type="button" data-a="no"></button>'
+    + '<button type="button" data-a="yes"></button></div></div>';
+  root.querySelector('h2').textContent = o.title || 'Are you sure?';
+  const text = root.querySelector('p');
+  if (o.text) text.textContent = o.text; else text.remove();
+  const no = root.querySelector('[data-a=no]'), yes = root.querySelector('[data-a=yes]');
+  no.textContent = o.cancel || 'Cancel';
+  yes.textContent = o.ok || 'OK';
+  if (o.danger !== false) yes.classList.add('danger');
+  let open = true;
+  const close = (answer) => {
+    if (!open) return;
+    open = false;
+    document.removeEventListener('keydown', keys, true);
+    root.classList.remove('open');
+    setTimeout(() => root.remove(), 160);
+    if (back && back.focus) back.focus();
+    resolve(answer);
+  };
+  const keys = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); }
+    else if (e.key === 'Tab') {
+      e.preventDefault();
+      (document.activeElement === no ? yes : no).focus();
+    }
+  };
+  no.addEventListener('click', () => close(false));
+  yes.addEventListener('click', () => close(true));
+  root.addEventListener('mousedown', (e) => { if (e.target === root) close(false); });
+  document.addEventListener('keydown', keys, true);
+  document.body.appendChild(root);
+  requestAnimationFrame(() => root.classList.add('open'));
+  no.focus();
+});
+</script>"""
+
 HEAD = (f'<link rel="preload" href="{STATIC_URL}/fonts/figtree-latin.woff2" as="font" type="font/woff2" '
-        'crossorigin>')
+        'crossorigin>' + ASK_SCRIPT)
+
+
+def ask_js(args: str, title: str, text: str, ok: str, *, extra: str = "") -> str:
+    """An event's ``js``: pass ``args`` through, with the dialog's answer last.
+
+    ``args`` names the event's inputs ("tid, q, ok"); the last one receives the answer. ``title``,
+    ``text`` and ``ok`` are JavaScript expressions (string literals, or built from the inputs), and
+    ``extra`` is a statement run first (to work out a count, say).
+    """
+    names = [a.strip() for a in args.split(",")]
+    keep = ", ".join(names[:-1])
+    return (f"async ({args}) => {{ {extra} return [{keep + ', ' if keep else ''}"
+            f"await window.cbAsk({{title: {title}, text: {text}, ok: {ok}}})]; }}")
 
 
 
@@ -390,6 +452,21 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .cb-chip-select .wrap:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 40%, transparent) !important; }
 #cb-model { width: 300px !important; }
 #cb-think { width: 168px !important; }
+
+/* Dropdowns are pickers, not text boxes: a pointer over the whole box, and no caret or text
+   selection in the fixed-choice ones (filterable=False makes their input read-only). The model
+   picker stays typeable, to search the list or enter any Ollama tag, so it shows the text cursor
+   only once it has focus. */
+.secondary-wrap, .secondary-wrap input, .secondary-wrap + .icon-wrap { cursor: pointer !important; }
+.secondary-wrap input:focus:not([readonly]) { cursor: text !important; }
+.secondary-wrap input[readonly] { caret-color: transparent; user-select: none; -webkit-user-select: none; }
+/* Gradio outlines every output of a running event in the accent colour. A chat reply writes to the
+   chat, the message box, the chat list and the context meter, so four copper frames flashed up while
+   a model thought, half of them cut off by scrolling. The reply has its own signs (the Thinking
+   spinner, the Stop button), so the frames go, everywhere. */
+.wrap.generating { border-color: transparent !important; }
+/* Clicking a pill, a step or a chat quickly mustn't select its text. */
+label:has(> input[type="radio"]), label:has(> input[type="checkbox"]) { user-select: none; -webkit-user-select: none; }
 .cb-composer textarea { background: transparent !important; box-shadow: none !important; border: 0 !important;
   font-size: 15px !important; padding: 8px 8px !important; }
 .cb-composer .block, .cb-composer label { background: transparent !important; }
@@ -422,6 +499,25 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
   color: var(--body-text-color-subdued); }
 .cb-list label span::first-line { font-size: 13.5px; font-weight: 500; color: var(--body-text-color); }
 .cb-threads { max-height: calc(100vh - 420px); min-height: 80px; overflow-y: auto; }
+/* select mode: the same list with a tick box on each chat */
+.cb-chats-head { align-items: center !important; gap: 8px !important; flex-wrap: nowrap !important; }
+.cb-chats-head > .block:first-child { flex: 1 1 auto !important; }
+#cb-pick-mode { background: transparent !important; box-shadow: none !important; border: 0 !important;
+  padding: 2px 8px !important; min-height: 0 !important; height: 26px; font-size: 12.5px !important;
+  font-weight: 500 !important; color: var(--body-text-color-subdued) !important; border-radius: 8px !important; }
+#cb-pick-mode:hover { background: rgba(120,100,80,.1) !important; color: var(--body-text-color) !important; }
+.dark #cb-pick-mode:hover { background: rgba(255,255,255,.07) !important; }
+.cb-picks label { display: flex !important; align-items: flex-start; gap: 10px; }
+.cb-picks input[type="checkbox"] { flex: 0 0 auto; margin: 3px 0 0 !important; width: 15px; height: 15px;
+  border-radius: 5px; accent-color: var(--color-accent); cursor: pointer; }
+.cb-picks label.selected { background: color-mix(in srgb, var(--color-accent) 10%, transparent) !important; }
+.cb-pick-actions { gap: 6px !important; }
+.cb-pick-actions .row { gap: 6px !important; flex-wrap: nowrap !important; }
+#cb-pick-wipe { background: transparent !important; box-shadow: none !important; color: var(--cb-bad) !important;
+  font-weight: 500 !important; }
+#cb-pick-wipe:hover { background: color-mix(in srgb, var(--cb-bad) 10%, transparent) !important; }
+/* while choosing chats, the single-chat and export buttons step aside */
+.cb-chats:has(.cb-picks) #cb-export-all, .cb-chats:has(.cb-picks) #cb-thread-actions { display: none !important; }
 .cb-threads:not(:has(label))::after { content: "No chats yet. Conversations from here and from your apps appear in this list.";
   display: block; font-size: 13px; line-height: 1.5; color: var(--body-text-color-subdued); padding: 4px 2px; }
 .cb-steps label span::first-line { font-size: 14px; }
@@ -508,6 +604,36 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .cb-step code { white-space: pre-wrap; word-break: break-all; }
 
 .cb-hidden { display: none !important; }
+
+/* the app's own confirm dialog (ASK_SCRIPT) */
+.cb-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px;
+  background: rgba(28,22,17,.28); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  opacity: 0; transition: opacity 160ms var(--cb-ease); }
+.cb-dialog-backdrop.open { opacity: 1; }
+.cb-dialog { width: min(420px, 100%); background: var(--cb-glass-strong); border-radius: var(--cb-radius);
+  box-shadow: var(--cb-shadow), 0 24px 60px -24px rgba(28,22,17,.45), inset 0 0 0 1px var(--cb-rim);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15); backdrop-filter: blur(18px) saturate(1.15);
+  padding: 20px 20px 16px; transform: translateY(6px) scale(.98); transition: transform 180ms var(--cb-ease);
+  font-family: var(--font); color: var(--body-text-color); }
+.cb-dialog-backdrop.open .cb-dialog { transform: none; }
+.cb-dialog h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 6px; }
+.cb-dialog p { font-size: 13.5px; line-height: 1.55; color: var(--body-text-color-subdued); margin: 0; }
+.cb-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.cb-dialog button { font: inherit; font-size: 13.5px; font-weight: 500; border: 0; border-radius: 10px;
+  padding: 8px 14px; cursor: pointer; background: rgba(120,100,80,.1); color: var(--body-text-color);
+  transition: background-color 140ms var(--cb-ease); }
+.cb-dialog button:hover { background: rgba(120,100,80,.17); }
+.cb-dialog button:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent);
+  outline-offset: 2px; }
+.cb-dialog button[data-a=yes] { background: var(--color-accent); color: #fff; }
+.cb-dialog button[data-a=yes]:hover { filter: brightness(1.06); }
+.cb-dialog button.danger { background: var(--cb-bad); color: #fff; }
+.dark .cb-dialog-backdrop { background: rgba(0,0,0,.45); }
+.dark .cb-dialog button { background: rgba(255,255,255,.07); }
+.dark .cb-dialog button:hover { background: rgba(255,255,255,.12); }
+.dark .cb-dialog button[data-a=yes] { background: var(--color-accent); }
+.dark .cb-dialog button.danger { background: #c4473c; }
+@media (prefers-reduced-motion: reduce) { .cb-dialog-backdrop, .cb-dialog { transition: none; } }
 
 /* health */
 .cb-hsum { font-size: 15px; font-weight: 600; margin: 2px 2px 10px; }

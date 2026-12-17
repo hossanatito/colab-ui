@@ -4,6 +4,7 @@ protections."""
 from __future__ import annotations
 
 import html
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,7 @@ from ..auth.gcloud_wizard import GcloudWizard, adc_path, new_project_id, read_ad
 from ..config import BackendKind
 from ..drive_cache import CacheStatus, DriveCache
 from . import sidebar, views
+from .theme import ask_js
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -99,7 +101,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
         with gr.Row():
             ui.cache_check = gr.Button("Check the cache", size="sm", scale=0, min_width=150)
             ui.cache_clear = gr.Button("Empty the cache", size="sm", variant="stop", scale=0, min_width=150)
-            ui.cache_ok = gr.Checkbox(value=False, visible=False)  # the browser's confirm() answer
+            ui.cache_ok = gr.Checkbox(value=False, visible=False)  # the confirm dialog's answer
+            ui.signout_ok = gr.Checkbox(value=False, visible=False)
     with gr.Column(elem_classes="cb-panel"):
         gr.HTML('<p class="cb-h">GPU protections</p><p class="cb-sub">Guards on compute units. Each change '
                 "saves at once.</p>")
@@ -220,13 +223,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.drive_cache.input(toggle_cache, ui.drive_cache, ui.cache_status).then(
         check, [ui.wiz_project, ui.wiz_existing], outs)
     ui.cache_check.click(show_cache, None, ui.cache_status)
-    ui.cache_clear.click(empty_cache, ui.cache_ok, ui.cache_status,
-                         js="(ok) => confirm('Delete every model in the cache on your Drive? New GPUs will download "
-                            "them again.')")
+    ui.cache_clear.click(empty_cache, ui.cache_ok, ui.cache_status, show_progress="hidden",
+                         js=ask_js("ok", json.dumps("Empty the model cache?"),
+                                   json.dumps("Every model in the cache on your Drive is deleted. New GPUs download "
+                                              "them from the internet again."), json.dumps("Empty the cache")))
     ui.tab_setup.select(show_cache, None, ui.cache_status)
     ui.demo.load(lambda: ctrl.settings.drive_cache, None, ui.drive_cache)
 
-    async def signout():
+    async def signout(ok: bool):
+        if not ok:
+            return
         if ctrl.runtime.handle is not None:
             await ctrl.stop_runtime("sign out")
         step = wiz.signout_step()
@@ -235,5 +241,10 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             out.append(line)
             yield gr.update(value="\n".join(out), visible=True)
 
-    ui.wiz_signout.click(signout, None, ui.wiz_out).then(check, [ui.wiz_project, ui.wiz_existing], outs).then(
+    ui.wiz_signout.click(
+        signout, ui.signout_ok, ui.wiz_out, show_progress="hidden",
+        js=ask_js("ok", json.dumps("Sign out and revoke?"),
+                  json.dumps("The GPU is released if it's running, and the app's Google sign-in is cancelled with "
+                             "Google. To use the Colab GPU again, run the setup steps again."),
+                  json.dumps("Sign out"))).then(check, [ui.wiz_project, ui.wiz_existing], outs).then(
         gpus_after_sign_in, None, ui.accel)

@@ -85,6 +85,7 @@ class RuntimeManager:
         self.sm.subscribe(lambda ch: bus.publish("state", old=ch.old, new=ch.new, detail=ch.detail))
         self.handle: RuntimeHandle | None = None
         self.model: str | None = None
+        self.num_ctx: int | None = None  # the context window the model was warmed up with
         self.state_file = state_file or runtime_state_path()
         self.retry = retry or RetryPolicy()
         self._lock = asyncio.Lock()
@@ -108,7 +109,7 @@ class RuntimeManager:
         return self.backend.ollama_client(self.handle, timeout=timeout)
 
     # ------------------------------------------------------------ start
-    async def start(self, accelerator: str, *, model: str | None = None,
+    async def start(self, accelerator: str, *, model: str | None = None, num_ctx: int | None = None,
                     preference: Sequence[str] = (), skip: Collection[str] = (),
                     skip_reason: str = "") -> RuntimeHandle:
         """Provision a runtime and (optionally) pull ``model``.
@@ -144,7 +145,7 @@ class RuntimeManager:
                              accelerator=self.handle.accelerator, gpu=self.handle.gpu_name)
 
         if model:
-            async for _ in self.pull(model):
+            async for _ in self.pull(model, num_ctx=num_ctx):
                 pass
         elif self.sm.state != S.READY:
             self.sm.to(S.READY, self.handle.gpu_name)
@@ -208,8 +209,11 @@ class RuntimeManager:
         self.sm.to(state, detail)
 
     # ------------------------------------------------------------ models
-    async def pull(self, model: str) -> AsyncIterator[dict[str, Any]]:
+    async def pull(self, model: str, *, num_ctx: int | None = None) -> AsyncIterator[dict[str, Any]]:
         """Pull (or re-verify) ``model`` on the runtime, yielding Ollama's progress objects.
+
+        The warm-up loads it with a context window of ``num_ctx`` tokens (Ollama's default if None), so a
+        chat at that length doesn't make Ollama load it all over again.
 
         Leaves the state READY with ``self.model`` set on success; on failure the
         state returns to READY (the runtime is still fine) and the error is raised.
@@ -227,7 +231,7 @@ class RuntimeManager:
                     yield msg
                 if restored and await self._installed(model):
                     self.model = model
-                    await self._warm_up(model)
+                    await self._warm_up(model, num_ctx)
                     return
             async with self.client(timeout=None) as client:
                 async with client.stream("POST", "/api/pull", json={"model": model, "stream": True}) as r:
@@ -249,7 +253,7 @@ class RuntimeManager:
             self.model = model
             if installed is False:  # newly downloaded: keep it for the next machine
                 self._save_to_cache(model)
-            await self._warm_up(model)
+            await self._warm_up(model, num_ctx)
         finally:
             if self.sm.state == S.PULLING:
                 self.sm.to(S.READY, self.model or (self.handle.gpu_name if self.handle else ""))
@@ -316,24 +320,28 @@ class RuntimeManager:
         self._saves.add(task)
         task.add_done_callback(self._saves.discard)
 
-    async def _warm_up(self, model: str) -> None:
+    async def _warm_up(self, model: str, num_ctx: int | None = None) -> None:
         """Run the model once before saying Ready.
 
         On a fresh Colab GPU the first reply costs minutes (spike run 4: load 82 s, prompt 61 s on a
         T4) while later ones take a second. Paying that here, under a visible status, beats a first
         chat that hangs. A failure is logged, not raised: the model is pulled and usable.
         """
-        self.sm.to(S.PULLING, f"Warming up {model}")
+        self.sm.to(S.PULLING, f"Warming up {model}" + (f" with a {num_ctx // 1024}k context" if num_ctx else ""))
         t0 = time.monotonic()
         try:
             async with self.client(timeout=None) as client:
+                options: dict[str, Any] = {"num_predict": 1}
+                if num_ctx:
+                    options["num_ctx"] = num_ctx
                 r = await client.post("/api/generate", json={"model": model, "prompt": "Hi", "stream": False,
-                                                             "keep_alive": -1, "options": {"num_predict": 1}})
+                                                             "keep_alive": -1, "options": options})
                 r.raise_for_status()
         except (httpx.HTTPError, BackendError) as exc:
             log.warning("Warm-up of %s failed after %.0f s: %s", model, time.monotonic() - t0, exc)
             return
-        log.info("Warmed up %s in %.1f s", model, time.monotonic() - t0)
+        self.num_ctx = num_ctx
+        log.info("Warmed up %s in %.1f s (context: %s)", model, time.monotonic() - t0, num_ctx or "Ollama's default")
 
     # ------------------------------------------------------------ stop
     async def stop(self, reason: str = "user") -> None:
@@ -369,7 +377,7 @@ class RuntimeManager:
             if isinstance(exc, BackendError):
                 raise
             raise BackendError(f"Could not release runtime {handle.runtime_id}: {exc}") from exc
-        self.handle, self.model = None, None
+        self.handle, self.model, self.num_ctx = None, None, None
         self._clear_persisted()
         self.sm.to(S.DISCONNECTED, f"Released ({reason})")
         self.bus.publish("runtime.stopped", runtime_id=handle.runtime_id, reason=reason)
@@ -386,7 +394,7 @@ class RuntimeManager:
         if self.handle is None:
             return
         rid, handle = self.handle.runtime_id, self.handle
-        self.handle, self.model = None, None
+        self.handle, self.model, self.num_ctx = None, None, None
         self._clear_persisted()
         # Close the tunnel, and delete in case "gone" was wrong (allow-missing, so harmless if it was right).
         with contextlib.suppress(RuntimeError):  # no running loop (tests calling this synchronously)

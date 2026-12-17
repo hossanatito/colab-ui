@@ -215,10 +215,10 @@ class AppController:
         self.bus.publish("settings", changed=sorted(changes))
         return self.settings
 
-    async def pull_model(self, tag: str) -> AsyncIterator[dict[str, Any]]:
-        """Download ``tag`` onto the running GPU, yielding Ollama's progress messages."""
+    async def pull_model(self, tag: str, num_ctx: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Download ``tag`` onto the running GPU and load it with ``num_ctx``, yielding Ollama's progress."""
         with self.activity.active():
-            async for progress in self.runtime.pull(tag):
+            async for progress in self.runtime.pull(tag, num_ctx=num_ctx):
                 self.activity.touch()
                 yield progress
 
@@ -230,7 +230,8 @@ class AppController:
             log.warning("Couldn't trim the request log: %s", exc)
         self.guardians.start()
 
-    async def start_runtime(self, accelerator: str | None = None, model: str | None = None) -> None:
+    async def start_runtime(self, accelerator: str | None = None, model: str | None = None,
+                            num_ctx: int | None = None) -> None:
         if self.runtime.handle is None:
             if reason := self.budget.start_refusal(self.balance):
                 raise BudgetRefused(reason)
@@ -240,7 +241,7 @@ class AppController:
         skip, why = self.over_rate_limit()
         try:
             await self.runtime.start(accelerator or self.settings.accelerator,
-                                     model=model or self.settings.default_model,
+                                     model=model or self.settings.default_model, num_ctx=num_ctx,
                                      preference=self.settings.auto_preference, skip=skip, skip_reason=why)
         finally:
             h = self.runtime.handle
@@ -258,7 +259,8 @@ class AppController:
         return skip, (f"Every GPU this account can use costs more than your Auto limit of {cap:g} units an "
                       "hour. Raise the limit in Setup, or pick a GPU yourself.")
 
-    def launch_start(self, accelerator: str | None = None, model: str | None = None) -> None:
+    def launch_start(self, accelerator: str | None = None, model: str | None = None,
+                     num_ctx: int | None = None) -> None:
         """Start in the background (the dashboard follows progress in the status bar).
 
         Budget refusals are raised here, at once, so the button can say why.
@@ -272,7 +274,7 @@ class AppController:
 
         async def run() -> None:
             try:
-                await self.start_runtime(accelerator, model)
+                await self.start_runtime(accelerator, model, num_ctx)
             except BackendError as exc:
                 log.warning("Start failed: %s", exc)
                 self.bus.publish("toast", level="warning", text=f"The GPU didn't start: {exc}")

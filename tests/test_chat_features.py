@@ -239,3 +239,26 @@ def test_a_v2_database_gets_the_new_columns(tmp_path):
     s.set_thread_settings(tid, {"model": "m"})
     assert s.messages(tid)[0].files[0]["name"] == "a.png" and s.thread_settings(tid) == {"model": "m"}
     assert s._one("PRAGMA user_version")[0] == 3
+
+
+async def test_a_chat_that_starts_the_gpu_loads_the_model_at_its_context_length(make_ctrl):
+    ctrl = make_ctrl()
+    assert not ctrl.runtime.ready
+    events = await collect(stream_chat(ctrl, None, "Hi", ChatOptions(model="qwen3:8b", num_ctx=16384)))
+    assert text_of(events) and ctrl.runtime.num_ctx == 16384
+
+
+async def test_deleting_several_chats_or_all_of_them(make_ctrl, files):
+    ctrl = make_ctrl(backend=FakeBackend(preinstalled_models=("qwen3:8b", "gemma4:26b")))
+    note = attachments.save([files / "notes.md"])
+    photo = attachments.save([files / "photo.png"])
+    a = (await collect(stream_chat(ctrl, None, "one", ChatOptions("qwen3:8b"), note)))[0].thread_id
+    b = (await collect(stream_chat(ctrl, None, "two", ChatOptions("qwen3:8b"))))[0].thread_id
+    c = (await collect(stream_chat(ctrl, None, "three", ChatOptions("gemma4:26b"), photo)))[0].thread_id
+    assert ctrl.store.count_threads() == 3
+    assert ctrl.store.delete_threads([a, b]) == [note[0]["path"]]
+    assert [t.id for t in ctrl.store.list_threads()] == [c] and ctrl.store.messages(a) == []
+    d = ctrl.store.record_external_turn("cline", "qwen3:8b", [{"role": "user", "content": "hi"}], "hello")
+    assert ctrl.store.count_threads() == 2
+    assert ctrl.store.delete_all_threads() == [photo[0]["path"]]  # chats from apps go too
+    assert ctrl.store.count_threads() == 0 and ctrl.store.messages(d) == []

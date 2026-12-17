@@ -3,6 +3,7 @@ parameters and how much of the context window the chat fills."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ from ..chat import (
 from ..config import data_dir
 from ..store.export import export_all, export_thread
 from . import views
+from .theme import ask_js
 
 EMPTY_MSG = {"text": "", "files": []}
 
@@ -56,7 +58,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                            elem_id="cb-model", elem_classes="cb-chip-select", scale=0)
                     ui.think = gr.Dropdown(label="Thinking", show_label=False, container=False,
                                            choices=views.think_choices(think_opts), value=think_value,
-                                           visible=bool(think_opts), interactive=True, elem_id="cb-think",
+                                           visible=bool(think_opts), interactive=True, filterable=False, elem_id="cb-think",
                                            elem_classes="cb-chip-select", scale=0)
                     ui.load_btn = gr.Button("Download model", size="sm", visible=False, scale=0)  # GPU ready
                 ui.msg = gr.MultimodalTextbox(
@@ -67,17 +69,31 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.pull_status = gr.Markdown("", elem_classes="cb-status")
         with gr.Column(scale=0, min_width=280, elem_id="cb-side"):
             with gr.Column(elem_classes=["cb-panel", "cb-chats"]):
-                gr.HTML('<div class="cb-panel-title">Chats</div>')
+                with gr.Row(elem_classes="cb-chats-head"):
+                    gr.HTML('<div class="cb-panel-title">Chats</div>')
+                    # Select mode: tick chats to delete several at once, or delete them all.
+                    ui.pick_mode = gr.Button("Select", size="sm", scale=0, min_width=0, elem_id="cb-pick-mode")
+                ui.picking = gr.State(False)
                 ui.search = gr.Textbox(placeholder="Search chats", show_label=False, container=False,
                                        elem_id="cb-search")
                 ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
                                       elem_classes=["cb-list", "cb-threads"], type="value", label="Chats")
-                ui.export_all = gr.Button("Export all chats", size="sm")
-                with gr.Row(visible=False) as ui.thread_actions:  # only with a chat open
+                ui.picks = gr.CheckboxGroup(choices=[], value=[], show_label=False, container=False, visible=False,
+                                            label="Chats to delete", type="value",
+                                            elem_classes=["cb-list", "cb-threads", "cb-picks"])
+                with gr.Column(visible=False, elem_classes="cb-pick-actions") as ui.pick_actions:
+                    with gr.Row():
+                        ui.pick_all = gr.Button("Select all", size="sm", min_width=0)
+                        ui.pick_delete = gr.Button("Delete", size="sm", variant="stop", min_width=0, interactive=False)
+                    ui.pick_wipe = gr.Button("Delete all chats", size="sm", min_width=0, elem_id="cb-pick-wipe")
+                    ui.pick_ok = gr.Checkbox(value=False, visible=False)  # the confirm dialog's answers
+                    ui.wipe_ok = gr.Checkbox(value=False, visible=False)
+                ui.export_all = gr.Button("Export all chats", size="sm", elem_id="cb-export-all")
+                with gr.Row(visible=False, elem_id="cb-thread-actions") as ui.thread_actions:  # only with a chat open
                     ui.export_chat = gr.Button("Export", size="sm", min_width=80)
                     ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80, elem_id="cb-delete")
-                    # The browser's confirm() answer. thread_id is server-side State, which page script can't
-                    # override, so the answer travels in a component of its own.
+                    # The confirm dialog's answer (theme.ask_js). thread_id is server-side State, which page
+                    # script can't override, so the answer travels in a component of its own.
                     ui.delete_ok = gr.Checkbox(value=False, visible=False)
                 # A download button downloads the file it already holds, so the first click on one that makes
                 # the file downloads nothing. The Export buttons make the file and hand it to this one, which is
@@ -86,11 +102,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             with gr.Column(elem_classes="cb-panel"):
                 with gr.Accordion("Parameters", open=False):
                     ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS),
-                                            value="None")
+                                            value="None", filterable=False)
                     ui.system = gr.Textbox(label="System prompt", lines=2, placeholder="Optional")
                     ui.temperature = gr.Slider(label="Temperature", minimum=0, maximum=2, step=0.05, value=0.7)
                     ui.num_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
-                                             value=DEFAULT_CONTEXT)
+                                             value=DEFAULT_CONTEXT, filterable=False)
                     ui.fit_note = gr.Markdown(views.fit_warning(ctrl, s.default_model, DEFAULT_CONTEXT),
                                               elem_classes="cb-status")
             with gr.Column(elem_classes="cb-panel"):
@@ -168,8 +184,86 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     # Confirmed in the browser first. Not offered while a reply streams (send() hides it).
     ui.delete_chat.click(delete, [ui.thread_id, ui.search, ui.delete_ok],
-                         [ui.chatbot, ui.thread_id, ui.threads, ui.thread_actions],
-                         js="(tid, q, ok) => [tid, q, confirm('Delete this chat? This cannot be undone.')]")
+                         [ui.chatbot, ui.thread_id, ui.threads, ui.thread_actions], show_progress="hidden",
+                         js=ask_js("tid, q, ok", json.dumps("Delete this chat?"),
+                                   json.dumps("Its messages and the files sent in it are deleted. You can't undo this."),
+                                   json.dumps("Delete chat")))
+
+    # ---- select mode: delete several chats, or all of them
+    def chosen(q: str) -> list[tuple[str, int]]:
+        return views.thread_choices(ctrl, q or "")
+
+    def pick_mode(picking: bool, q: str) -> tuple[Any, ...]:
+        on = not picking
+        return (on, gr.update(value="Done" if on else "Select"), gr.update(visible=not on),
+                gr.update(visible=on, choices=chosen(q) if on else [], value=[]), gr.update(visible=on))
+
+    ui.pick_mode.click(pick_mode, [ui.picking, ui.search], [ui.picking, ui.pick_mode, ui.threads, ui.picks,
+                                                             ui.pick_actions])
+
+    def picked(ids: list[int] | None, q: str) -> tuple[Any, Any]:
+        n, shown = len(ids or []), len(chosen(q))
+        return (gr.update(value=f"Delete {n}" if n else "Delete", interactive=n > 0),
+                gr.update(value="Select none" if n and n >= shown else "Select all"))
+
+    ui.picks.change(picked, [ui.picks, ui.search], [ui.pick_delete, ui.pick_all], show_progress="hidden")
+
+    def pick_all(ids: list[int] | None, q: str) -> Any:
+        every = [tid for _, tid in chosen(q)]
+        return gr.update(value=[] if every and set(ids or []) >= set(every) else every)
+
+    ui.pick_all.click(pick_all, [ui.picks, ui.search], ui.picks)
+
+    def search_picks(q: str, ids: list[int] | None, picking: bool) -> Any:
+        if not picking:
+            return gr.update()
+        shown = chosen(q)
+        keep = {tid for _, tid in shown}
+        return gr.update(choices=shown, value=[t for t in ids or [] if t in keep])
+
+    ui.search.change(search_picks, [ui.search, ui.picks, ui.picking], ui.picks, show_progress="hidden")
+
+    def after_delete(gone: set[int] | None, tid: int | None, q: str, num_ctx: Any, n: int) -> tuple[Any, ...]:
+        """Leave select mode with the list read again; close the open chat if it was deleted."""
+        closed = tid is not None and (gone is None or tid in gone)
+        gr.Info(f"Deleted {n} chat{'' if n == 1 else 's'}.")
+        return ([] if closed else gr.update(), None if closed else gr.update(),
+                {**refresh_threads(q, None if closed else tid), "visible": True},
+                gr.update(visible=False, choices=[], value=[]), gr.update(visible=False), False,
+                gr.update(value="Select"), gr.update(visible=False) if closed else gr.update(),
+                meter(None, num_ctx) if closed else gr.update(), gr.update(visible=False) if closed else gr.update())
+
+    pick_outs = [ui.chatbot, ui.thread_id, ui.threads, ui.picks, ui.pick_actions, ui.picking, ui.pick_mode,
+                 ui.thread_actions, ui.ctx_meter, ui.summarise]
+    # Queued behind a reply that's still being written (one "chat-reply" at a time), so a chat isn't
+    # deleted under it.
+    after_reply = {"concurrency_id": "chat-reply", "concurrency_limit": 1, "show_progress": "hidden"}
+
+    def delete_picked(ids: list[int] | None, tid: int | None, q: str, num_ctx: Any, ok: bool) -> tuple[Any, ...]:
+        if not ok or not ids:
+            return tuple(gr.update() for _ in pick_outs)
+        attachments.remove(ctrl.store.delete_threads(ids))
+        return after_delete({int(i) for i in ids}, tid, q, num_ctx, len(ids))
+
+    ui.pick_delete.click(
+        delete_picked, [ui.picks, ui.thread_id, ui.search, ui.num_ctx, ui.pick_ok], pick_outs, **after_reply,
+        js=ask_js("ids, tid, q, num_ctx, ok",
+                  "n === 1 ? 'Delete 1 chat?' : `Delete ${n} chats?`",
+                  json.dumps("Their messages and the files sent in them are deleted. You can't undo this."),
+                  "n === 1 ? 'Delete chat' : `Delete ${n} chats`", extra="const n = (ids || []).length;"))
+
+    def delete_everything(tid: int | None, q: str, num_ctx: Any, ok: bool) -> tuple[Any, ...]:
+        if not ok:
+            return tuple(gr.update() for _ in pick_outs)
+        n = ctrl.store.count_threads()
+        attachments.remove(ctrl.store.delete_all_threads())
+        return after_delete(None, tid, q, num_ctx, n)
+
+    ui.pick_wipe.click(
+        delete_everything, [ui.thread_id, ui.search, ui.num_ctx, ui.wipe_ok], pick_outs, **after_reply,
+        js=ask_js("tid, q, num_ctx, ok", json.dumps("Delete all chats?"),
+                  json.dumps("Every chat in your history, from here and from your apps, is deleted with the files "
+                             "sent in it. You can't undo this."), json.dumps("Delete all chats")))
 
     def export(tid: int | None) -> Any:
         if tid is None:
@@ -335,7 +429,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                ui.summarise]
     # One reply at a time, whichever way it was asked for: the GPU's Ollama answers one request at a time anyway,
     # and a retry must not cut a chat while another reply is still being saved into it.
-    one = {"concurrency_id": "chat-reply", "concurrency_limit": 1}
+    # No Gradio progress marks (spinners, timers, frames) on the chat list, message box and context meter:
+    # the reply shows its own progress in the chat (the Thinking spinner) and the Stop button.
+    one = {"concurrency_id": "chat-reply", "concurrency_limit": 1, "show_progress": "hidden"}
     replies = [
         ui.msg.submit(send, [ui.msg, ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
         ui.chatbot.retry(retry, [ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
