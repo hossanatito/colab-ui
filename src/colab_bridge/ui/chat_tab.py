@@ -8,11 +8,23 @@ from typing import TYPE_CHECKING, Any
 
 import gradio as gr
 
-from ..catalog.fit import DEFAULT_CONTEXT
-from ..chat import SYSTEM_PRESETS, ChatOptions, model_thinking_options, stream_chat, thinking_options
+from .. import attachments
+from ..catalog.fit import CONTEXT_CHOICES, DEFAULT_CONTEXT
+from ..chat import (
+    SYSTEM_PRESETS,
+    ChatOptions,
+    model_thinking_options,
+    prepare_edit,
+    prepare_retry,
+    stream_chat,
+    stream_summary,
+    thinking_options,
+)
 from ..config import data_dir
-from ..store.export import export_thread
+from ..store.export import export_all, export_thread
 from . import views
+
+EMPTY_MSG = {"text": "", "files": []}
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -30,9 +42,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     think_opts, think_value = _initial_think(ctrl)
     with gr.Row(equal_height=False, elem_id="cb-chatrow"):
         with gr.Column(scale=1, min_width=0, elem_id="cb-convo"):
+            # Your messages can be edited (and resent); the last reply has a retry button.
             ui.chatbot = gr.Chatbot(height="calc(100vh - 262px)", min_height=360, show_label=False,
                                     buttons=["copy", "copy_all"], layout="bubble", elem_classes="cb-chat",
-                                    placeholder=views.empty_chat_html())
+                                    placeholder=views.empty_chat_html(), editable="user",
+                                    group_consecutive_messages=False)
             ui.chat_status = gr.Markdown("", elem_classes="cb-status")
             with gr.Column(elem_classes=["cb-panel", "cb-composer"]):
                 with gr.Row(elem_classes="cb-chips"):
@@ -45,9 +59,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                            visible=bool(think_opts), interactive=True, elem_id="cb-think",
                                            elem_classes="cb-chip-select", scale=0)
                     ui.load_btn = gr.Button("Download model", size="sm", visible=False, scale=0)  # GPU ready
-                ui.msg = gr.Textbox(placeholder="Message your model. Enter sends, Shift+Enter adds a line.",
-                                    show_label=False, lines=1, max_lines=12, container=False,
-                                    submit_btn=True, stop_btn=True, autofocus=True)
+                ui.msg = gr.MultimodalTextbox(
+                    placeholder="Message your model. Enter sends, Shift+Enter adds a line. Attach images or text "
+                                "files with the clip.", show_label=False, lines=1, max_lines=12, container=False,
+                    submit_btn=True, stop_btn=True, autofocus=True, file_count="multiple", sources=["upload"],
+                    file_types=attachments.PICKER_TYPES, elem_id="cb-msg")
             ui.pull_status = gr.Markdown("", elem_classes="cb-status")
         with gr.Column(scale=0, min_width=280, elem_id="cb-side"):
             with gr.Column(elem_classes=["cb-panel", "cb-chats"]):
@@ -56,12 +72,17 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                        elem_id="cb-search")
                 ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
                                       elem_classes=["cb-list", "cb-threads"], type="value", label="Chats")
+                ui.export_all = gr.Button("Export all chats", size="sm")
                 with gr.Row(visible=False) as ui.thread_actions:  # only with a chat open
-                    ui.export_chat = gr.DownloadButton("Export", size="sm", min_width=80)
+                    ui.export_chat = gr.Button("Export", size="sm", min_width=80)
                     ui.delete_chat = gr.Button("Delete", size="sm", variant="stop", min_width=80, elem_id="cb-delete")
                     # The browser's confirm() answer. thread_id is server-side State, which page script can't
                     # override, so the answer travels in a component of its own.
                     ui.delete_ok = gr.Checkbox(value=False, visible=False)
+                # A download button downloads the file it already holds, so the first click on one that makes
+                # the file downloads nothing. The Export buttons make the file and hand it to this one, which is
+                # clicked by script (rendered, but hidden by CSS: a visible=False one isn't on the page).
+                ui.download = gr.DownloadButton("Download", elem_id="cb-download", elem_classes="cb-hidden")
             with gr.Column(elem_classes="cb-panel"):
                 with gr.Accordion("Parameters", open=False):
                     ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS),
@@ -74,7 +95,34 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                               elem_classes="cb-status")
             with gr.Column(elem_classes="cb-panel"):
                 ui.ctx_meter = gr.HTML(views.context_meter_html(ctrl, None, DEFAULT_CONTEXT))
+                # Offered once the chat fills most of its context window.
+                ui.summarise = gr.Button("Summarise and continue", size="sm", visible=False)
     ui.thread_id = gr.State(None)
+
+
+def _restore(ctrl: AppController, tid: int | None) -> tuple[Any, Any, Any, Any, Any]:
+    """The model and parameters a chat last used (model, system, temperature, context, thinking)."""
+    saved = ctrl.store.thread_settings(tid) if tid is not None else {}
+    if not saved:
+        return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+    ctx = saved.get("num_ctx")
+    think = saved.get("think")
+    return (gr.update(value=saved["model"]) if saved.get("model") else gr.update(),
+            gr.update(value=saved.get("system") or ""),
+            gr.update(value=saved["temperature"]) if isinstance(saved.get("temperature"), (int, float)) else gr.update(),
+            gr.update(value=ctx) if ctx in CONTEXT_CHOICES else gr.update(),
+            gr.update(value=think) if isinstance(think, str) else gr.update())
+
+
+def _text_of(value: Any) -> str:
+    """The text of a Chatbot message's content (a string, or a list of text and file parts)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return str(value.get("text") or "") if value.get("type", "text") == "text" else ""
+    if isinstance(value, list):
+        return "".join(_text_of(v) for v in value)
+    return ""
 
 
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
@@ -86,17 +134,24 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.demo.load(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
     ui.tab_chat.select(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
 
-    def open_thread(tid: int | None) -> tuple[Any, Any, str, Any]:
-        return views.chat_messages(ctrl, tid), tid, "", gr.update(visible=tid is not None)
-
     def meter(tid: int | None, num_ctx: Any) -> str:
         return views.context_meter_html(ctrl, tid, int(num_ctx) if num_ctx else None)
 
+    def summarise_btn(tid: int | None, num_ctx: Any) -> Any:
+        return gr.update(visible=views.needs_summary(ctrl, tid, int(num_ctx) if num_ctx else None))
+
+    settings_out = [ui.model, ui.system, ui.temperature, ui.num_ctx, ui.think]
+
+    def open_thread(tid: int | None) -> tuple[Any, ...]:
+        return (views.chat_messages(ctrl, tid), tid, "", gr.update(visible=tid is not None), *_restore(ctrl, tid))
+
     # Delete/Export visibility is set by whoever opens, starts or ends a chat, never by a thread_id change:
     # a reply into a new chat sets thread_id mid-stream, and must not bring Delete back then.
-    ui.threads.input(open_thread, ui.threads, [ui.chatbot, ui.thread_id, ui.chat_status, ui.thread_actions])
-    ui.thread_id.change(meter, [ui.thread_id, ui.num_ctx], ui.ctx_meter)
-    ui.num_ctx.change(meter, [ui.thread_id, ui.num_ctx], ui.ctx_meter)
+    ui.threads.input(open_thread, ui.threads, [ui.chatbot, ui.thread_id, ui.chat_status, ui.thread_actions,
+                                               *settings_out])
+    for trigger in (ui.thread_id.change, ui.num_ctx.change):
+        trigger(meter, [ui.thread_id, ui.num_ctx], ui.ctx_meter)
+        trigger(summarise_btn, [ui.thread_id, ui.num_ctx], ui.summarise)
 
     async def think_for(model: str, current: str | None) -> Any:
         opts = await model_thinking_options(ctrl, model)
@@ -108,7 +163,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     def delete(tid: int | None, q: str, ok: bool) -> tuple[Any, Any, Any, Any]:
         if tid is None or not ok:  # no chat open, or the user said Cancel
             return gr.update(), gr.update(), gr.update(), gr.update()
-        ctrl.store.delete_thread(tid)
+        attachments.remove(ctrl.store.delete_thread(tid))
         return [], None, refresh_threads(q, None), gr.update(visible=False)
 
     # Confirmed in the browser first. Not offered while a reply streams (send() hides it).
@@ -121,7 +176,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             raise gr.Error("Open a chat first.")
         return str(export_thread(ctrl.store, tid, data_dir() / "exports"))
 
-    ui.export_chat.click(export, ui.thread_id, ui.export_chat)
+    fetch = ("() => { setTimeout(() => { const el = document.querySelector('#cb-download');"
+             " (el?.tagName === 'BUTTON' ? el : el?.querySelector('button'))?.click(); }, 60); }")
+    ui.export_chat.click(export, ui.thread_id, ui.download).success(None, None, None, js=fetch)
+
+    def export_everything() -> Any:
+        if not ctrl.store.list_threads(limit=1):
+            raise gr.Error("There are no chats to export yet.")
+        return str(export_all(ctrl.store, data_dir() / "exports"))
+
+    ui.export_all.click(export_everything, None, ui.download).success(None, None, None, js=fetch)
 
     ui.demo.load(lambda: ctrl.settings.default_model, None, ui.model)  # what's saved now, not at server start
 
@@ -130,21 +194,24 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         comp.change(lambda m, c: views.fit_warning(ctrl, m, int(c) if c else None), [ui.model, ui.num_ctx],
                     ui.fit_note)
 
-    async def send(text: str, history: list, tid: int | None, model: str, system: str, temperature: float,
-                   num_ctx: int, think: str | None, search: str):
-        text = (text or "").strip()
-        if not text:
-            return
-        model = (model or ctrl.settings.default_model).strip()
-        history = [*history, {"role": "user", "content": views.safe_md(text)}]
-        busy = gr.update(visible=False)  # no Delete or Export while a reply streams into the chat
-        yield history, tid, "", "", gr.update(), gr.update(), busy
+    def options(model: str, system: str, temperature: float, num_ctx: Any, think: str | None) -> ChatOptions:
+        return ChatOptions((model or ctrl.settings.default_model).strip(), system or "", float(temperature),
+                           int(num_ctx) if num_ctx else None, think or None)
+
+    async def reply(history: list, tid: int | None, text: str, files: list[dict[str, Any]], opts: ChatOptions,
+                    num_ctx: Any, search: str):
+        """Stream one reply into the chat; ``history`` already ends with your message.
+
+        Yields (chatbot, thread_id, composer, status, chat list, meter, chat actions, summarise button).
+        """
+        keep = gr.update()
+        hidden = gr.update(visible=False)  # no Delete, Export or Summarise while a reply streams into the chat
+        yield history, tid, EMPTY_MSG, "", keep, keep, hidden, hidden
         thinking_idx: int | None = None
         answer_idx: int | None = None
         thought, answer = "", ""  # raw text; the Chatbot gets the escaped form
         status = ""
-        opts = ChatOptions(model, system or "", float(temperature), int(num_ctx) if num_ctx else None, think or None)
-        async for ev in stream_chat(ctrl, tid, text, opts):
+        async for ev in stream_chat(ctrl, tid, text, opts, files):
             if ev.kind == "thread":
                 tid = ev.thread_id
                 continue
@@ -169,28 +236,124 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 status = ""
             elif ev.kind == "done":
                 tok = ev.stats.get("tok_per_s")
-                status = views.safe_md(f"{model} · {tok:.1f} tokens/s" if tok else model)
+                status = views.safe_md(f"{opts.model} · {tok:.1f} tokens/s" if tok else opts.model)
             elif ev.kind == "warning":
                 status = f"{status}  \n⚠ {views.safe_md(ev.text)}" if status else f"⚠ {views.safe_md(ev.text)}"
             elif ev.kind == "error":
                 status = f"⚠ {views.safe_md(ev.text)}"
-            yield history, tid, "", status, gr.update(), gr.update(), gr.update()
+            yield history, tid, keep, status, keep, keep, keep, keep
         if thinking_idx is not None:
             history[thinking_idx]["metadata"]["status"] = "done"
-        yield (history, tid, "", status, refresh_threads(search, tid), meter(tid, num_ctx),
-               gr.update(visible=tid is not None))
+        yield (history, tid, keep, status, refresh_threads(search, tid), meter(tid, num_ctx),
+               gr.update(visible=tid is not None), summarise_btn(tid, num_ctx))
 
-    inputs = [ui.msg, ui.chatbot, ui.thread_id, ui.model, ui.system, ui.temperature, ui.num_ctx, ui.think,
-              ui.search]
-    outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads, ui.ctx_meter, ui.thread_actions]
-    submit = ui.msg.submit(send, inputs, outputs)
+    async def send(msg: dict | None, history: list, tid: int | None, model: str, system: str, temperature: float,
+                   num_ctx: int, think: str | None, search: str):
+        msg = msg or {}
+        text = (msg.get("text") or "").strip()
+        uploads = [f if isinstance(f, str) else f.get("path") for f in msg.get("files") or []]
+        if not text and not uploads:
+            return
+        try:
+            files = attachments.save(u for u in uploads if u)
+        except (attachments.AttachmentError, OSError) as exc:  # the composer keeps the message to fix
+            keep = gr.update()
+            yield keep, keep, keep, f"⚠ {views.safe_md(str(exc))}", keep, keep, keep, keep
+            return
+        history = [*history, *attachments.chatbot_entries(views.safe_md(text), files)]
+        async for out in reply(history, tid, text, files, options(model, system, temperature, num_ctx, think),
+                               num_ctx, search):
+            yield out
+
+    def _turn(tid: int, index: Any) -> int:
+        n = views.user_turn_at(ctrl, tid, index)
+        if n is None:
+            raise LookupError("That message isn't in this chat any more")
+        return n
+
+    async def retry(history: list, tid: int | None, model: str, system: str, temperature: float, num_ctx: int,
+                    think: str | None, search: str, data: gr.RetryData):
+        """The retry button on the last reply: answer the same message again, with the settings shown now."""
+        if tid is None:
+            return
+        try:
+            msg = prepare_retry(ctrl, tid, _turn(tid, data.index))
+        except LookupError as exc:
+            raise gr.Error(str(exc)) from None
+        base = views.chat_messages(ctrl, tid)
+        async for out in reply(base, tid, msg.content, msg.files, options(model, system, temperature, num_ctx,
+                                                                           think), num_ctx, search):
+            yield out
+
+    async def edit(history: list, tid: int | None, model: str, system: str, temperature: float, num_ctx: int,
+                   think: str | None, search: str, data: gr.EditData):
+        """Your edited message replaces it and everything after it, and is sent again."""
+        if tid is None:
+            return
+        try:
+            old = prepare_edit(ctrl, tid, _turn(tid, data.index))
+        except LookupError as exc:
+            raise gr.Error(str(exc)) from None
+        text = _text_of(data.value).strip()
+        base = views.chat_messages(ctrl, tid)
+        base += attachments.chatbot_entries(views.safe_md(text), old.files)
+        async for out in reply(base, tid, text, old.files, options(model, system, temperature, num_ctx, think),
+                               num_ctx, search):
+            yield out
+
+    async def summarise(history: list, tid: int | None, model: str, system: str, temperature: float, num_ctx: int,
+                        think: str | None, search: str):
+        """Summarise this chat and open a new one that starts from the summary."""
+        if tid is None:
+            return
+        keep, hidden = gr.update(), gr.update(visible=False)
+        opts = options(model, system, temperature, num_ctx, think)
+        shown: list[dict[str, Any]] = [{"role": "assistant", "content": ""}]
+        text, new_tid, status = "", None, ""
+        async for ev in stream_summary(ctrl, tid, opts):
+            if ev.kind == "status":
+                status = views.safe_md(ev.text)
+            elif ev.kind == "content":
+                text += ev.text
+                shown[0]["content"] = views.safe_md(text)
+                status = "Writing the summary..."
+            elif ev.kind == "thread":
+                new_tid = ev.thread_id
+            elif ev.kind == "error":
+                yield keep, tid, keep, f"⚠ {views.safe_md(ev.text)}", keep, keep, keep, summarise_btn(tid, num_ctx)
+                return
+            yield (shown if text else keep), tid, keep, status, keep, keep, hidden, hidden
+        if new_tid is None:
+            return
+        yield (views.chat_messages(ctrl, new_tid), new_tid, keep,
+               "Started a new chat from the summary. The earlier chat is still in the list.",
+               refresh_threads(search, new_tid), meter(new_tid, num_ctx), gr.update(visible=True),
+               summarise_btn(new_tid, num_ctx))
+
+    settings_in = [ui.model, ui.system, ui.temperature, ui.num_ctx, ui.think, ui.search]
+    outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads, ui.ctx_meter, ui.thread_actions,
+               ui.summarise]
+    # One reply at a time, whichever way it was asked for: the GPU's Ollama answers one request at a time anyway,
+    # and a retry must not cut a chat while another reply is still being saved into it.
+    one = {"concurrency_id": "chat-reply", "concurrency_limit": 1}
+    replies = [
+        ui.msg.submit(send, [ui.msg, ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
+        ui.chatbot.retry(retry, [ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
+        ui.chatbot.edit(edit, [ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
+        ui.summarise.click(summarise, [ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
+    ]
     # New chat stops the reply: otherwise the screen looks like a fresh chat while the old reply streams on.
     # (The cancel has to sit on the listener that runs: one with no function never reaches the server.)
     ui.new_chat.click(lambda q: ([], None, refresh_threads(q, None), "", "chat", gr.Tabs(selected="chat"),
-                                 gr.update(visible=False)),
+                                 gr.update(visible=False), gr.update(visible=False)),
                       ui.search, [ui.chatbot, ui.thread_id, ui.threads, ui.chat_status, ui.nav, ui.tabs,
-                                  ui.thread_actions], cancels=[submit]).then(
+                                  ui.thread_actions, ui.summarise], cancels=replies).then(
         # The cancelled reply's last update can land after the clear above: clear once more after it.
         lambda: ([], None, ""), None, [ui.chatbot, ui.thread_id, ui.chat_status], show_progress="hidden")
+    # The Chatbot's own Clear button: start a new chat (the cleared one stays in the list), not a blank screen
+    # that still sends into the old chat.
+    ui.chatbot.clear(lambda q: (None, refresh_threads(q, None), "", gr.update(visible=False), gr.update(visible=False)),
+                     ui.search, [ui.thread_id, ui.threads, ui.chat_status, ui.thread_actions, ui.summarise],
+                     cancels=replies)
     ui.msg.stop(lambda tid, q: (refresh_threads(q, tid), gr.update(visible=tid is not None)),
-                [ui.thread_id, ui.search], [ui.threads, ui.thread_actions], cancels=[submit])
+                [ui.thread_id, ui.search], [ui.threads, ui.thread_actions], cancels=replies)
