@@ -16,6 +16,7 @@ from ..runtime.state import RuntimeState as S
 
 if TYPE_CHECKING:
     from ..controller import AppController, Snapshot
+    from ..health import Check
 
 STATE_STYLE: dict[S, tuple[str, str]] = {
     S.DISCONNECTED: ("GPU off", "off"),
@@ -98,6 +99,21 @@ def header_html(snap: Snapshot, *, auto_start: bool) -> str:
         + _stat("Balance", balance, "Compute units left on your Colab plan")
         + "</div></div>"
     )
+
+
+# ---------------------------------------------------------------------------- health
+
+def health_html(checks: list[Check]) -> str:
+    """The Health page's list: a status dot, the part, what it's doing now, and a line of detail."""
+    rows = "".join(
+        f'<li class="cb-hrow cb-h-{c.level}"><span class="cb-hdot" aria-hidden="true"></span>'
+        f'<span class="cb-hname">{E(c.name)}</span><span class="cb-hval">{E(c.value)}</span>'
+        f'<span class="cb-hnote">{E(c.note)}</span></li>' for c in checks)
+    bad = sum(c.level == "bad" for c in checks)
+    warn = sum(c.level == "warn" for c in checks)
+    summary = (f"{bad} problem{'s' if bad != 1 else ''}" if bad else
+               f"{warn} thing{'s' if warn != 1 else ''} to watch" if warn else "All good")
+    return f'<p class="cb-hsum">{E(summary)}</p><ul class="cb-health" role="list">{rows}</ul>'
 
 
 # ---------------------------------------------------------------------------- brand

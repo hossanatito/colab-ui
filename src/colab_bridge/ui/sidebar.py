@@ -21,7 +21,8 @@ if TYPE_CHECKING:
 
 IDLE_CHOICES = [("15 min", 15), ("30 min", 30), ("60 min", 60), ("Off", 0)]
 WAIT_CHOICES = [("3 min", 3), ("15 min", 15), ("30 min", 30), ("2 hours", 120), ("Until I stop", 0)]
-PAGES = [("Chat", "chat"), ("GPUs & Models", "guide"), ("API & Logs", "logs"), ("Setup", "setup")]
+PAGES = [("Chat", "chat"), ("GPUs & Models", "guide"), ("API & Logs", "logs"), ("Health", "health"),
+         ("Setup", "setup")]
 BRAND_HTML = (f'<div class="cb-brand">{views.brand_svg()}<span class="cb-brand-name">{APP_TITLE}</span></div>')
 GPU_HEAD_HTML = ('<div class="cb-gpu-head"><b>Colab GPU</b><span>Starts in 2 to 4 minutes. Released when you '
                  'stop it, go idle or quit.</span></div>')

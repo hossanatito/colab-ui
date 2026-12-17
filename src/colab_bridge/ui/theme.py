@@ -506,6 +506,23 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .dark .cb-callout { background: rgba(255,255,255,.05); }
 .cb-step code { white-space: pre-wrap; word-break: break-all; }
 
+/* health */
+.cb-hsum { font-size: 15px; font-weight: 600; margin: 2px 2px 10px; }
+.cb-health { list-style: none; margin: 0; padding: 0; display: grid; }
+.cb-hrow { display: grid; grid-template-columns: 14px minmax(140px, 180px) minmax(160px, 1fr) minmax(0, 2fr);
+  align-items: baseline; gap: 4px 14px; padding: 11px 4px; font-size: 14px; }
+.cb-hrow + .cb-hrow { box-shadow: inset 0 1px 0 rgba(120,100,80,.10); }
+.dark .cb-hrow + .cb-hrow { box-shadow: inset 0 1px 0 rgba(255,255,255,.05); }
+.cb-hdot { width: 8px; height: 8px; border-radius: 50%; background: #a39a91; transform: translateY(-1px); }
+.cb-h-ok .cb-hdot { background: var(--cb-ok); }
+.cb-h-warn .cb-hdot { background: var(--cb-busy); }
+.cb-h-bad .cb-hdot { background: var(--cb-bad); }
+.cb-hname { font-weight: 600; }
+.cb-hval { font-variant-numeric: tabular-nums; }
+.cb-h-off .cb-hval { color: var(--body-text-color-subdued); }
+.cb-hnote { color: var(--body-text-color-subdued); font-size: 13px; }
+@media (max-width: 860px) { .cb-hrow { grid-template-columns: 14px 1fr; } .cb-hval, .cb-hnote { grid-column: 2; } }
+
 /* ---------------------------------------------------------------- narrow windows */
 @media (max-width: 1240px) {
   #cb-side { flex-basis: 244px !important; max-width: 244px; min-width: 244px !important; }
