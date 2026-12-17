@@ -170,6 +170,8 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             elif ev.kind == "done":
                 tok = ev.stats.get("tok_per_s")
                 status = views.safe_md(f"{model} · {tok:.1f} tokens/s" if tok else model)
+            elif ev.kind == "warning":
+                status = f"{status}  \n⚠ {views.safe_md(ev.text)}" if status else f"⚠ {views.safe_md(ev.text)}"
             elif ev.kind == "error":
                 status = f"⚠ {views.safe_md(ev.text)}"
             yield history, tid, "", status, gr.update(), gr.update(), gr.update()

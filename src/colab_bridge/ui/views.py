@@ -134,7 +134,12 @@ def context_meter_html(ctrl: AppController, thread_id: int | None, num_ctx: int 
                 break
     pct = min(100.0, 100 * used / limit) if limit else 0.0
     warn = " warn" if pct >= 80 else ""
-    note = "Nothing sent yet" if not used else f"{pct:.0f}% used"
+    if not used:
+        note = "Nothing sent yet"
+    elif used >= 0.98 * limit:
+        note = "Full: the oldest messages are cut"  # Ollama drops them without an error
+    else:
+        note = f"{pct:.0f}% used" + (", nearly full" if pct >= 85 else "")
     return ('<div class="cb-meter-card">'
             f'<div class="cb-meter-row"><b>Context</b><span>{used:,} / {context_label(limit)} tokens</span></div>'
             f'<div class="cb-bar{warn}" role="meter" aria-label="Context used" aria-valuemin="0" '
