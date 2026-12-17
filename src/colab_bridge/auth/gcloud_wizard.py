@@ -17,10 +17,13 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ..logging_setup import redact
 
@@ -108,11 +111,24 @@ class StepResult:
 Runner = Callable[[list[str], float], AsyncIterator[str]]
 
 
+def no_window() -> dict[str, Any]:
+    """On Windows, start a command without a console window.
+
+    The app runs under pythonw, which has no console, so Windows gives each console program it starts
+    (gcloud.cmd runs in cmd.exe) a new window of its own. Output is read through pipes, so the window
+    shows nothing useful. CREATE_NO_WINDOW gives the program a hidden console instead, which the
+    programs it starts in turn (gcloud's own python.exe) share.
+    """
+    if sys.platform != "win32":
+        return {}
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+
+
 async def run_process(argv: list[str], timeout_s: float) -> AsyncIterator[str]:
     """Run ``argv``, yielding output lines as they appear; the last line is ``"[exit N]"``."""
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT,
-                                                stdin=asyncio.subprocess.DEVNULL)
+                                                stdin=asyncio.subprocess.DEVNULL, **no_window())
     assert proc.stdout is not None
     try:
         async with asyncio.timeout(timeout_s):
@@ -120,10 +136,31 @@ async def run_process(argv: list[str], timeout_s: float) -> AsyncIterator[str]:
                 yield raw.decode("utf-8", "replace").rstrip()
             code = await proc.wait()
     except TimeoutError:
-        proc.kill()
+        await stop_process(proc)
         yield "[timed out]"
         code = -1
+    finally:
+        if proc.returncode is None:  # the page stopped reading: don't leave the command running
+            await stop_process(proc)
     yield f"[exit {code}]"
+
+
+async def stop_process(proc: asyncio.subprocess.Process) -> None:
+    """End ``proc`` and, on Windows, what it started.
+
+    ``kill`` ends only cmd.exe there, and gcloud's python.exe under it would run on, with no window
+    left to close it from.
+    """
+    if sys.platform == "win32":
+        with suppress(OSError):
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/T", "/F", "/PID", str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, **no_window())
+            await killer.wait()
+    with suppress(ProcessLookupError):
+        proc.kill()
+    with suppress(ProcessLookupError):
+        await proc.wait()
 
 
 def new_project_id() -> str:

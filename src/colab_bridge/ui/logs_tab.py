@@ -54,7 +54,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
         with gr.Column(scale=3, min_width=320, elem_classes="cb-panel"):
             gr.HTML('<p class="cb-h">Connect an app</p><p class="cb-sub">Settings to paste, filled in with your '
                     "address, key and model.</p>")
-            ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0])
+            ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0],
+                                            filterable=False)
             code, lang = views.client_snippet(views.CLIENTS[0], url, "<filled in when the page loads>"
                                               if s.require_api_key else None, s.default_model)
             ui.snippet = gr.Code(value=code, language=lang, interactive=False, show_label=False)

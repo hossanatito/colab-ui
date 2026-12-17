@@ -40,7 +40,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.guide_gpu = gr.Radio(label="GPU", choices=views.variant_choices(ctrl), value=_default_key(ctrl),
                                     scale=3, elem_classes="cb-seg")
             ui.guide_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
-                                       value=DEFAULT_CONTEXT, scale=1, min_width=160)
+                                       value=DEFAULT_CONTEXT, scale=1, min_width=160, filterable=False)
         headers, rows = views.fit_table(ctrl, _variant_by_key(ctrl, _default_key(ctrl)), DEFAULT_CONTEXT)
         ui.guide_fit = gr.Dataframe(value=rows, headers=headers, interactive=False, wrap=True, show_label=False,
                                     label="Models (click a row to select it)", max_height=420,

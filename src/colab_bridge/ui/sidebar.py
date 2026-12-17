@@ -44,7 +44,8 @@ def build(ctrl: AppController, ui: SimpleNamespace, page: str) -> None:
         gr.HTML(GPU_HEAD_HTML)
         # Hidden while a GPU runs (button_states): it can't be changed then, and the top bar names the card.
         ui.accel = gr.Dropdown(label="GPU", show_label=False, choices=[("Auto (best available)", "auto")],
-                               value=_accel_value(ctrl), interactive=True, container=False)
+                               value=_accel_value(ctrl), interactive=True, container=False,
+                               filterable=False)
         # One of the two shows at a time (button_states): one clear action for the GPU's state.
         ui.start_btn = gr.Button("Start GPU", variant="primary", size="md", elem_classes="cb-ink")
         ui.stop_btn = gr.Button("Stop & release GPU", variant="stop", size="md", visible=False)

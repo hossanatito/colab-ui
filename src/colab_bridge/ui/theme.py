@@ -390,6 +390,16 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .cb-chip-select .wrap:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 40%, transparent) !important; }
 #cb-model { width: 300px !important; }
 #cb-think { width: 168px !important; }
+
+/* Dropdowns are pickers, not text boxes: a pointer over the whole box, and no caret or text
+   selection in the fixed-choice ones (filterable=False makes their input read-only). The model
+   picker stays typeable, to search the list or enter any Ollama tag, so it shows the text cursor
+   only once it has focus. */
+.secondary-wrap, .secondary-wrap input, .secondary-wrap + .icon-wrap { cursor: pointer !important; }
+.secondary-wrap input:focus:not([readonly]) { cursor: text !important; }
+.secondary-wrap input[readonly] { caret-color: transparent; user-select: none; -webkit-user-select: none; }
+/* Clicking a pill, a step or a chat quickly mustn't select its text. */
+label:has(> input[type="radio"]), label:has(> input[type="checkbox"]) { user-select: none; -webkit-user-select: none; }
 .cb-composer textarea { background: transparent !important; box-shadow: none !important; border: 0 !important;
   font-size: 15px !important; padding: 8px 8px !important; }
 .cb-composer .block, .cb-composer label { background: transparent !important; }

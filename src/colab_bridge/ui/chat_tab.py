@@ -56,7 +56,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                            elem_id="cb-model", elem_classes="cb-chip-select", scale=0)
                     ui.think = gr.Dropdown(label="Thinking", show_label=False, container=False,
                                            choices=views.think_choices(think_opts), value=think_value,
-                                           visible=bool(think_opts), interactive=True, elem_id="cb-think",
+                                           visible=bool(think_opts), interactive=True, filterable=False, elem_id="cb-think",
                                            elem_classes="cb-chip-select", scale=0)
                     ui.load_btn = gr.Button("Download model", size="sm", visible=False, scale=0)  # GPU ready
                 ui.msg = gr.MultimodalTextbox(
@@ -86,11 +86,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             with gr.Column(elem_classes="cb-panel"):
                 with gr.Accordion("Parameters", open=False):
                     ui.preset = gr.Dropdown(label="System prompt preset", choices=list(SYSTEM_PRESETS),
-                                            value="None")
+                                            value="None", filterable=False)
                     ui.system = gr.Textbox(label="System prompt", lines=2, placeholder="Optional")
                     ui.temperature = gr.Slider(label="Temperature", minimum=0, maximum=2, step=0.05, value=0.7)
                     ui.num_ctx = gr.Dropdown(label="Context length", choices=views.CONTEXT_DROPDOWN,
-                                             value=DEFAULT_CONTEXT)
+                                             value=DEFAULT_CONTEXT, filterable=False)
                     ui.fit_note = gr.Markdown(views.fit_warning(ctrl, s.default_model, DEFAULT_CONTEXT),
                                               elem_classes="cb-status")
             with gr.Column(elem_classes="cb-panel"):
