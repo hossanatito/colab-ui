@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance: a dashboard redesign and a thinking-level choice (§6), merged in PR #2; still to be checked on real Colab · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance (PRs #2–#7, §6–§9): a dashboard redesign and thinking levels, review fixes, new features and Windows polish, all tested against fakes only. **What's left is in §10:** one real-Colab check run, a few known limits, and four feature ideas · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -306,12 +306,12 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 | Risk | Mitigation |
 |---|---|
 | No transport works (S5 fails) | Stop and re-plan (an authenticated tunnel would need a new decision) |
-| `/tun/m/ccu-info` is undocumented and could change | Fall back to estimated burn; it's isolated in `guardians/ccu.py` |
+| `/tun/m/ccu-info` is undocumented and could change | Fall back to estimated burn; the balance is read only in `ColabBackend.balance()` (through fastcolab's `usage()`) |
 | fastcolab API churn | Pin the version; it's wrapped behind `Backend` |
 | Google refuses the Colab **discovery document** when it's requested with ADC plus a quota project (403 `ACCESS_DENIED`), while real API calls with the same credentials work (seen in the first spike run) | Fetch the public discovery documents anonymously and build the fastcolab client from them (`connect_colab` in the spike); the 2A backend does the same |
-| GPU tier full at peak times | Auto mode with retry and backoff; the UI shows `Queued/Retrying` |
+| GPU tier full at peak times | Auto keeps retrying for up to the *keep trying for* setting (30 min by default), with an optional hourly price limit (§7); the UI shows `Queued` and the time waited |
 | Colab's 24 h cap or capacity reclaim | Detect `Reclaimed`, notify, and offer one-click re-provision of the same model |
-| Model tags go stale | Catalog JSON plus a registry check before pull |
+| Model tags go stale | Catalog JSON plus a registry check before pull. A model restored from the Drive cache skips the registry, so it stays at the saved version until the cache is emptied |
 
 ---
 
@@ -355,7 +355,7 @@ dot), the shortcut `.ico` and the favicon, and as matching SVG in the dashboard.
 
 ## 7. Features after the review (December 2026)
 
-Built and tested against `FakeBackend` and a stand-in Drive API (321 tests, plus browser checks); not yet
+Merged in PR #6. Built and tested against `FakeBackend` and a stand-in Drive API (321 tests, plus browser checks); not yet
 run on real Colab or real Google Drive.
 
 - **Waiting for a GPU:** when every GPU is full, *Auto* keeps retrying (8, 15, 25, 30 s, then every
@@ -378,4 +378,131 @@ run on real Colab or real Google Drive.
    and reaches Ready faster than a download.
 2. gcloud's sign-in accepts the `drive.file` scope for the account.
 3. An L4 request at a busy time waits and starts once one frees up.
+
+## 8. Review fixes and follow-ups (December 2026)
+
+Merged in PRs #4 and #5, between §6 and §7. A full review of the app; each fix has a regression test.
+
+- **Security:**
+  - Chat text is escaped, so a saved chat can't run script on the dashboard (stored XSS through SVG `javascript:` links).
+  - The dashboard answers only its own origin, and the API key is no longer in `/config`.
+  - The local API refuses ambiguous paths, and only a POST wakes the GPU. Cross-site requests with no Origin are refused using `Sec-Fetch-Site`.
+  - Logs are redacted, tracebacks included.
+  - The gcloud project ID is validated before it reaches `gcloud.cmd`.
+- **GPU cost leaks:**
+  - A runtime is named and recorded before it's created, so a start that fails mid-create is still deleted.
+  - The dead-man's switch is armed before the install, and the agent never exits on failure.
+  - Stop, sleep and shutdown cancel a start in progress.
+  - Start-up cleanup checks every recorded runtime.
+  - A request silent for 30 minutes no longer holds the GPU awake.
+- **Bugs:**
+  - A read race in the history store.
+  - External chats merged or split wrongly.
+  - Stale controls after a reload.
+  - `--backend fake` was saved for good.
+  - Export failed on Windows.
+  - Notices reached only one tab.
+  - Catalog lookups were case-sensitive.
+  - The speed test missed thinking models' tokens.
+  - `OLLAMA_NUM_PARALLEL=1` is now set.
+- **Follow-ups (PR #5):**
+  - Regenerated replies and tool-only agent turns stay in one chat (history schema v2).
+  - Context-window warnings at 85% and 98%.
+  - A hardened GGUF header reader.
+  - Decimal GB everywhere.
+  - A high-RAM setting for T4 and A100, off by default.
+  - The speed test uses the loaded model.
+  - CI runs once per change, with actions pinned to SHAs.
+
+## 9. Windows polish (December 2026)
+
+Merged in PR #7. Built and tested against `FakeBackend` (331 tests, plus browser checks in light and dark); not yet run on
+real Windows with real Colab.
+
+- **No console windows:** Setup's gcloud commands start with `CREATE_NO_WINDOW`. A command that times out or is abandoned is
+  ended with what it started (`taskkill /T`), since it can no longer be closed by hand.
+- **Dropdowns are pickers:** the fixed-choice dropdowns can't be typed into (`filterable=False`), and every dropdown shows a
+  pointer. The Model picker stays typeable, to search or enter any Ollama tag.
+- **No frames while replying:** Gradio's copper "running" frames and the waiting spinners are hidden on reply events
+  (`show_progress="hidden"`, `.wrap.generating`).
+- **Bulk delete:** *Select* on the chat list ticks chats to delete, with *Select all* and *Delete all chats*. A delete is one
+  transaction, queued behind a reply that's still being written.
+- **The app's own confirm dialog** (`window.cbAsk`, `theme.ask_js`) replaces `confirm()`. It asks before deleting chats,
+  emptying the Drive cache, signing out and making a new API key; the last two asked nothing before.
+- **Context length on load:** *Load selected model* carries the GPUs & Models context length to the chat. The warm-up loads
+  the model with that `num_ctx`, so Ollama doesn't load it again on the first message. *Download model*, *Start GPU* and a
+  chat that starts the GPU do the same.
+
+## 10. What's left
+
+Everything below is outside the code that's merged: one real-Colab check run, limits we chose to keep, ideas not built
+yet, and housekeeping.
+
+### 10.1 One check run on real Colab and Windows (about 5–10 units on an L4)
+
+Everything since acceptance (§6–§9) was tested against `FakeBackend`, a stand-in Drive API and a headless browser. One run
+on Windows with the real Google account would cover it all. Open the app from the desktop shortcut, so it runs without a
+console, as users run it.
+
+**Start, stop and cost safety** (PR #4)
+1. Press Stop while the top bar says *Installing Ollama*. The GPU should be released at once, and the Colab console should
+   list nothing left running.
+2. Start, then end the app from Task Manager. The VM should delete itself within 10 minutes (the dead-man's switch), and the
+   Health page's countdown should match.
+
+**Setup and dashboard** (PR #7)
+
+3. Run a Setup step (*Check again*): no console window should appear.
+4. Choose 32k on GPUs & Models, then a model, then *Load selected model*. The app log should say "Warmed up … (context: 32768)",
+   and the first chat message should answer without a second load.
+5. Delete a chat, and press *New key*: the app's dialog should appear, not the browser's.
+
+**Thinking levels** (§6)
+
+6. GPT-OSS 20B answers on Low and on High, and thinks longer on High.
+7. Qwen3 8B with Thinking off answers with no thinking block.
+8. Devstral or Gemma 4: the thinking choice is hidden, and chat works.
+9. The tray icon reads well on the taskbar, and `install_shortcut.ps1` gives the shortcuts the new icon.
+
+**Waiting and the Drive cache** (§7)
+
+10. An L4 request at a busy time waits, shows the time waited, and starts once one frees up.
+11. gcloud's sign-in accepts the `drive.file` scope for the account. If it doesn't, the cache needs its own OAuth client: a
+    new decision.
+12. With the cache on, the first pull of `qwen3.6:27b` is saved to Drive (about 17 GB; free accounts have 15 GB), and a new
+    machine restores it and reaches Ready faster than a download.
+13. Attach an image to Gemma 4 or Qwen 3.6: the reply describes it.
+
+### 10.2 Known limits, kept on purpose
+
+| Limit | Why it stays (or what would change it) |
+|---|---|
+| The Google credential stays in gcloud's file, not Credential Manager | It's how gcloud works; moving it means owning an OAuth client (§3.1) |
+| A runtime left by a crash is released, not re-attached | Simpler and safe; re-attaching would save one start (2–4 min) after a crash |
+| Attachments: images and text files only, no PDF or Office | Would need a document-to-text step on the PC |
+| Each attached file shows as its own chat bubble | Gradio crashes when a message with a file and text is edited |
+| A model restored from Drive isn't checked against the registry | Restoring is the point; empty the cache to update |
+| The Drive cache uses the user's Drive storage | A model that doesn't fit is skipped with a notice |
+| The chat list shows the latest 100 chats | Search finds older ones; *Delete all chats* covers every chat |
+| An app's request that wakes the GPU loads the model at Ollama's default context | The app's `num_ctx` isn't known until its request arrives; Ollama reloads at the right size then |
+| Tool messages in an imported agent chat are sent to the model as-is when it's continued in the dashboard | Rare; converting them would need each client's tool format |
+| A branch push without a pull request doesn't run CI | CI runs on PRs and on main; start it from the Actions tab if needed |
+
+### 10.3 Feature ideas not built yet
+
+From the list after the review (ideas 1, 3, 5, 6 and 9 are built):
+
+| Idea | What it would take |
+|---|---|
+| **Spending view:** units per day and per session, and a projected month-end balance | The balance is already read every minute; store the readings and draw them on a new page |
+| **Per-app API keys:** a key per app, each revocable and named in the request log | Several keys in Credential Manager, a key column in the request log, and a list on API & Logs |
+| **Scheduled start and stop:** warm the GPU before the workday, stop it at a set time | A schedule in settings and a timer in the guardians; it must obey the budget rules like any start |
+| **Shared benchmarks:** tokens per second per GPU and model across users | Your own speed-test results already show in the model guide; sharing them needs a server, so it's out of scope for a local app |
+
+### 10.4 Housekeeping
+
+- Delete the merged branches on GitHub (this environment can't delete branches): `ccr-5a4f3c4f-vxgl6r`,
+  `claude/ui-redesign-thinking-levels`, `claude/plan-update-post-redesign`, `claude/review-fixes`, `claude/followups`,
+  `claude/features`, `claude/windows-polish`, and the branch of the PR that adds this section.
+- After the §10.1 run, record its results here (as Phase 5 did) and fix whatever it finds.
 
