@@ -37,10 +37,23 @@ class FakeOllama:
     @staticmethod
     def reply_for(messages_or_prompt: Any) -> str:
         if isinstance(messages_or_prompt, list):
-            last = next((m.get("content", "") for m in reversed(messages_or_prompt) if m.get("role") == "user"), "")
+            msg = next((m for m in reversed(messages_or_prompt) if m.get("role") == "user"), {})
+            last = msg.get("content", "")
+            if n := len(msg.get("images") or ()):
+                last += f" [{n} image{'s' if n > 1 else ''}]"
         else:
             last = str(messages_or_prompt or "")
         return f"Fake reply to: {last}".strip()
+
+    @staticmethod
+    def sees_images(model: str) -> bool:
+        """As the catalog says for a model it knows, else guessed from the name."""
+        from ..catalog.catalog import default_catalog
+
+        entry = default_catalog().model(model)
+        if entry is not None and entry.capabilities:
+            return "vision" in entry.capabilities
+        return any(k in model.lower() for k in ("vl", "gemma", "llava", "vision"))
 
     async def _tokens(self, text: str) -> AsyncIterator[str]:
         words = text.split(" ")
@@ -101,7 +114,8 @@ class FakeOllama:
                 return JSONResponse({"error": f"model '{model}' not found"}, status_code=404)
             return JSONResponse({"details": {"family": model.split(":")[0], "parameter_size": "8B",
                                              "quantization_level": "Q4_K_M"},
-                                 "capabilities": ["completion", "thinking"]})
+                                 "capabilities": ["completion", "thinking",
+                                                  *(["vision"] if fake.sees_images(model) else [])]})
 
         @app.post("/api/pull")
         async def pull(request: Request) -> Response:

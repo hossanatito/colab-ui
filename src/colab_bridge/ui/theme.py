@@ -201,6 +201,7 @@ ICONS = {
     "guide": _mask("<rect x='6' y='6' width='12' height='12' rx='2.5'/><rect x='9.5' y='9.5' width='5' height='5' "
                    "rx='1'/><path d='M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3'/>"),
     "logs": _mask("<path d='m5 8 4 4-4 4M12 17h7'/><rect x='2.5' y='3.5' width='19' height='17' rx='3'/>"),
+    "health": _mask("<path d='M3 12h4l2.5-6 5 12 2.5-6H21'/>"),
     "setup": _mask("<path d='M4 7h9M17 7h3M4 17h3M11 17h9'/><circle cx='15' cy='7' r='2'/><circle cx='9' cy='17' "
                    "r='2'/>"),
     "plus": _mask("<path d='M12 5v14M5 12h14'/>"),
@@ -209,7 +210,7 @@ ICONS = {
 
 NAV_ICON_CSS = "".join(
     f'#cb-nav label:nth-child({i}) span::before {{ -webkit-mask-image: {ICONS[k]}; mask-image: {ICONS[k]}; }}\n'
-    for i, k in enumerate(("chat", "guide", "logs", "setup"), start=1))
+    for i, k in enumerate(("chat", "guide", "logs", "health", "setup"), start=1))
 
 CSS = _font_faces() + NAV_ICON_CSS + f"""
 #cb-new-chat::before {{ -webkit-mask-image: {ICONS["plus"]}; mask-image: {ICONS["plus"]}; }}
@@ -505,6 +506,25 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
   margin-bottom: 12px; }
 .dark .cb-callout { background: rgba(255,255,255,.05); }
 .cb-step code { white-space: pre-wrap; word-break: break-all; }
+
+.cb-hidden { display: none !important; }
+
+/* health */
+.cb-hsum { font-size: 15px; font-weight: 600; margin: 2px 2px 10px; }
+.cb-health { list-style: none; margin: 0; padding: 0; display: grid; }
+.cb-hrow { display: grid; grid-template-columns: 14px minmax(140px, 180px) minmax(160px, 1fr) minmax(0, 2fr);
+  align-items: baseline; gap: 4px 14px; padding: 11px 4px; font-size: 14px; }
+.cb-hrow + .cb-hrow { box-shadow: inset 0 1px 0 rgba(120,100,80,.10); }
+.dark .cb-hrow + .cb-hrow { box-shadow: inset 0 1px 0 rgba(255,255,255,.05); }
+.cb-hdot { width: 8px; height: 8px; border-radius: 50%; background: #a39a91; transform: translateY(-1px); }
+.cb-h-ok .cb-hdot { background: var(--cb-ok); }
+.cb-h-warn .cb-hdot { background: var(--cb-busy); }
+.cb-h-bad .cb-hdot { background: var(--cb-bad); }
+.cb-hname { font-weight: 600; }
+.cb-hval { font-variant-numeric: tabular-nums; }
+.cb-h-off .cb-hval { color: var(--body-text-color-subdued); }
+.cb-hnote { color: var(--body-text-color-subdued); font-size: 13px; }
+@media (max-width: 860px) { .cb-hrow { grid-template-columns: 14px 1fr; } .cb-hval, .cb-hnote { grid-column: 2; } }
 
 /* ---------------------------------------------------------------- narrow windows */
 @media (max-width: 1240px) {

@@ -11,7 +11,8 @@ import gradio as gr
 
 from ..auth.gcloud_wizard import GcloudWizard, adc_path, new_project_id, read_adc
 from ..config import BackendKind
-from . import sidebar
+from ..drive_cache import CacheStatus, DriveCache
+from . import sidebar, views
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -88,6 +89,18 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                         f"(`{adc_path()}`). The GPU is released first.")
             ui.wiz_signout = gr.Button("Sign out and revoke", variant="stop", size="sm")
     with gr.Column(elem_classes="cb-panel"):
+        gr.HTML('<p class="cb-h">Model cache on Google Drive</p><p class="cb-sub">A fresh GPU machine copies '
+                "models from your Drive instead of downloading them again from the internet.</p>")
+        ui.drive_cache = gr.Checkbox(
+            label="Keep downloaded models on Google Drive", value=ctrl.settings.drive_cache,
+            info="Uses your Drive storage: a 27B model takes about 17 GB, and free accounts have 15 GB. Turning it "
+                 "on adds two steps above. The app can only see the files it creates there.")
+        ui.cache_status = gr.HTML("")
+        with gr.Row():
+            ui.cache_check = gr.Button("Check the cache", size="sm", scale=0, min_width=150)
+            ui.cache_clear = gr.Button("Empty the cache", size="sm", variant="stop", scale=0, min_width=150)
+            ui.cache_ok = gr.Checkbox(value=False, visible=False)  # the browser's confirm() answer
+    with gr.Column(elem_classes="cb-panel"):
         gr.HTML('<p class="cb-h">GPU protections</p><p class="cb-sub">Guards on compute units. Each change '
                 "saves at once.</p>")
         sidebar.build_protections(ctrl, ui)
@@ -98,9 +111,19 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     def steps_for(project: str, existing: bool):
         try:
-            return wiz.steps(project.strip(), create_project=not existing)
+            return wiz.steps(project.strip(), create_project=not existing, drive=ctrl.settings.drive_cache)
         except ValueError as exc:
             raise gr.Error(str(exc)) from exc
+
+    def cache() -> DriveCache | None:
+        creds = getattr(ctrl.backend, "creds", None)  # only the Colab backend has a Google sign-in
+        return DriveCache(creds) if creds is not None and hasattr(creds, "drive_token") else None
+
+    async def cache_state() -> CacheStatus | None:
+        dc = cache()
+        if not ctrl.settings.drive_cache or dc is None or not read_adc().usable:
+            return None
+        return await dc.status()
 
     async def check(project: str, existing: bool) -> tuple[str, Any, Any, Any, Any]:
         account = await wiz.current_account()
@@ -108,7 +131,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         if current and not existing and project.startswith(("gc-labs-", "colab-bridge-")) and read_adc().quota_project == current:
             project, existing = current, True
         steps = steps_for(project, existing)
-        done = _done_keys(account, current, project)
+        done = _done_keys(account, current, project, await cache_state())
         next_key = next((st.key for st in steps if st.key not in done), steps[-1].key if steps else None)
         choices = [(f"{i + 1}. {st.title}" + ("\nDone" if st.key in done else "\nNext" if st.key == next_key else ""),
                     st.key) for i, st in enumerate(steps)]
@@ -116,7 +139,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         return (status_md(wiz, account, current, ctrl), gr.update(choices=choices, value=next_key),
                 gr.update(value=project), gr.update(value=existing), gr.update(visible=not complete))
 
-    def _done_keys(account: str | None, current: str | None, project: str) -> set[str]:
+    def _done_keys(account: str | None, current: str | None, project: str, drive: CacheStatus | None) -> set[str]:
         done = set()
         if wiz.gcloud:
             done.add("install")
@@ -125,10 +148,13 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         if current == project:
             done.add("project")
         adc = read_adc()
-        if adc.usable:
-            done.add("adc")
-            if adc.quota_project == project:
-                done.update({"quota", "enable"})
+        drive_ok = drive is not None and drive.state in ("ok", "empty")
+        if adc.usable and (not ctrl.settings.drive_cache or drive_ok or (drive and drive.state == "api-off")):
+            done.add("adc")  # with the cache on, the sign-in must include Drive too
+        if adc.usable and adc.quota_project == project:
+            done.update({"quota", "enable"})
+        if drive_ok:
+            done.add("drive_api")
         return done
 
     outs = [ui.wiz_status, ui.wiz_step, ui.wiz_project, ui.wiz_existing, ui.wiz_steps_row]
@@ -166,6 +192,39 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
 
     ui.wiz_run.click(run, [ui.wiz_step, ui.wiz_project, ui.wiz_existing], ui.wiz_out).then(
         check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
+
+    async def show_cache() -> str:
+        if ctrl.settings.backend != BackendKind.COLAB:
+            return views.cache_status_html(None, "The model cache works with the Colab GPU only.")
+        if not ctrl.settings.drive_cache:
+            return views.cache_status_html(None, "Off. Models are downloaded from the internet on every new GPU.")
+        if not read_adc().usable:
+            return views.cache_status_html(None, "Finish connecting your Google account above first.")
+        return views.cache_status_html(await cache_state())
+
+    async def toggle_cache(on: bool) -> str:
+        ctrl.update_settings(drive_cache=bool(on))
+        return await show_cache()
+
+    async def empty_cache(ok: bool) -> str:
+        dc = cache()
+        if not ok or dc is None:
+            return await show_cache()
+        try:
+            await dc.clear()
+        except Exception as exc:
+            raise gr.Error(f"Couldn't empty the cache: {exc}") from None
+        gr.Info("Emptied the model cache on your Drive.")
+        return await show_cache()
+
+    ui.drive_cache.input(toggle_cache, ui.drive_cache, ui.cache_status).then(
+        check, [ui.wiz_project, ui.wiz_existing], outs)
+    ui.cache_check.click(show_cache, None, ui.cache_status)
+    ui.cache_clear.click(empty_cache, ui.cache_ok, ui.cache_status,
+                         js="(ok) => confirm('Delete every model in the cache on your Drive? New GPUs will download "
+                            "them again.')")
+    ui.tab_setup.select(show_cache, None, ui.cache_status)
+    ui.demo.load(lambda: ctrl.settings.drive_cache, None, ui.drive_cache)
 
     async def signout():
         if ctrl.runtime.handle is not None:

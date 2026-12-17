@@ -8,7 +8,7 @@ from colab_bridge.events import EventBus
 from colab_bridge.runtime.manager import OLLAMA_ENV, RetryPolicy, RuntimeManager, StartCancelled
 from colab_bridge.runtime.state import RuntimeState as S
 
-FAST = RetryPolicy(delays=(0.01, 0.01))
+FAST = RetryPolicy(delays=(0.01, 0.01), then=None)
 
 
 def make(backend=None, tmp_path=None, retry=FAST):
@@ -52,7 +52,7 @@ async def test_auto_prefers_order_and_skips_full_tier(tmp_path):
 
 async def test_auto_queues_then_succeeds(tmp_path):
     backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 2})
-    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(0.01, 0.01, 0.01)))
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(0.01, 0.01, 0.01), then=None))
     with bus.subscribe("state") as sub:
         await mgr.start("auto", preference=["L4"])
         states = [e.data["new"] for e in sub.drain()]
@@ -210,3 +210,102 @@ async def test_a_failed_start_after_a_reclaim_reports_the_error(tmp_path):
     with pytest.raises(BackendError):
         await mgr.start("L4")
     assert mgr.state == S.ERROR  # was an InvalidTransition from Reclaimed
+
+
+async def test_keeps_trying_until_the_wait_limit(tmp_path):
+    backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 99})
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(), then=0.02, max_wait_s=0.15))
+    with bus.subscribe("state") as sub, pytest.raises(CapacityUnavailable, match="No GPU free"):
+        await mgr.start("auto", preference=["L4"])
+    queued = [e.data["detail"] for e in sub.drain() if e.data["new"] == S.QUEUED]
+    assert len(queued) >= 4 and "of 0:00" in queued[0]  # many rounds, each saying how long it has waited
+    assert len(backend.provision_attempts) == len(queued) + 1
+    assert mgr.state == S.ERROR
+
+
+async def test_no_wait_limit_keeps_going_until_cancelled(tmp_path):
+    backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 99})
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy.for_minutes(0))
+    mgr.retry.delays, mgr.retry.then = (), 0.01
+    task = asyncio.create_task(mgr.start("L4"))
+    while len(backend.provision_attempts) < 20:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert "Stop waiting" in mgr.sm.detail
+    mgr.cancel_start()
+    with pytest.raises(StartCancelled):
+        await task
+
+
+def test_policy_for_the_setting():
+    assert RetryPolicy.for_minutes(30).max_wait_s == 1800
+    assert RetryPolicy.for_minutes(0).max_wait_s is None
+    p = RetryPolicy(delays=(5,), then=None)
+    assert p.delay(0) == 5 and p.delay(1) is None
+
+
+async def test_auto_skips_tiers_over_the_hourly_limit(tmp_path):
+    backend = FakeBackend()
+    mgr, _ = make(backend, tmp_path)
+    handle = await mgr.start("auto", preference=["H100", "A100", "L4"], skip={"H100", "A100"})
+    assert handle.accelerator == "L4" and backend.provision_attempts == ["L4"]
+    await mgr.stop()
+
+
+async def test_auto_with_every_tier_over_the_limit(tmp_path):
+    mgr, _ = make(FakeBackend(eligible=("H100",)), tmp_path)
+    with pytest.raises(BackendError, match="limit"):
+        await mgr.start("auto", preference=["H100"], skip={"H100"}, skip_reason="over your limit")
+    assert mgr.state == S.ERROR
+
+
+async def test_a_cached_model_is_copied_from_drive_not_downloaded(tmp_path):
+    backend = FakeBackend(drive_cache={"gemma4:26b": 17_000_000_000})
+    mgr, bus = make(backend, tmp_path)
+    with bus.subscribe("state") as sub:
+        await mgr.start("L4", model="gemma4:26b")
+        details = [e.data["detail"] for e in sub.drain()]
+    fake = backend.server(mgr.handle).fake
+    assert mgr.model == "gemma4:26b" and mgr.state == S.READY
+    assert ("POST", "/api/pull") not in fake.requests  # nothing from the registry
+    assert "Copying gemma4:26b from Drive: 50%" in details
+    assert backend.saved == []
+    await mgr.stop()
+
+
+async def test_a_new_download_is_saved_to_drive_in_the_background(tmp_path):
+    backend = FakeBackend(drive_cache={})
+    mgr, bus = make(backend, tmp_path)
+    with bus.subscribe("toast") as sub:
+        await mgr.start("L4", model="gemma4:26b")
+        assert ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests
+        for _ in range(100):
+            if backend.saved:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+        texts = [e.data["text"] for e in sub.drain()]
+    assert backend.saved == ["gemma4:26b"] and any("Saved gemma4:26b to your Drive" in t for t in texts)
+    await mgr.stop()
+
+
+async def test_a_model_already_on_the_machine_isnt_copied_or_saved(tmp_path):
+    backend = FakeBackend(preinstalled_models=("qwen3:8b",), drive_cache={"qwen3:8b": 5})
+    mgr, _ = make(backend, tmp_path)
+    await mgr.start("L4", model="qwen3:8b")
+    await asyncio.sleep(0.05)
+    assert ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests and backend.saved == []
+    await mgr.stop()
+
+
+async def test_a_failing_cache_falls_back_to_the_registry(tmp_path):
+    backend = FakeBackend(drive_cache={"gemma4:26b": 5})
+
+    async def broken(handle, model):
+        raise RuntimeError("Drive is down")
+        yield  # pragma: no cover
+
+    backend.restore_model = broken
+    mgr, _ = make(backend, tmp_path)
+    await mgr.start("L4", model="gemma4:26b")
+    assert mgr.model == "gemma4:26b" and ("POST", "/api/pull") in backend.server(mgr.handle).fake.requests
+    await mgr.stop()

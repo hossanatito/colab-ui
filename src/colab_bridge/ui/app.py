@@ -18,10 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import PlainTextResponse
 
 from .. import APP_TITLE
+from ..attachments import attachments_dir
 from ..config import data_dir
 from ..proxy.security import LOOPBACK_NAMES, host_name, normalise_origin
 from ..proxy.server import bind_loopback
-from . import chat_tab, guide_tab, logs_tab, sidebar, views, wizard
+from . import chat_tab, guide_tab, health_tab, logs_tab, sidebar, views, wizard
 from .theme import CSS, HEAD, STATIC_DIR, STATIC_URL, make_theme
 
 if TYPE_CHECKING:
@@ -78,6 +79,8 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
                         guide_tab.build(ctrl, ui)
                     with gr.Tab("API & Logs", id="logs") as ui.tab_logs:
                         logs_tab.build(ctrl, ui)
+                    with gr.Tab("Health", id="health") as ui.tab_health:
+                        health_tab.build(ctrl, ui)
                     with gr.Tab("Setup", id="setup") as ui.tab_setup:
                         wizard.build(ctrl, ui)
         ui.timer = gr.Timer(STATUS_SECONDS)
@@ -89,6 +92,7 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         guide_tab.wire(ctrl, ui)
         logs_tab.wire(ctrl, ui)
         wizard.wire(ctrl, ui)
+        health_tab.wire(ctrl, ui)
 
         async def tick(cursor: int | None) -> tuple[Any, ...]:
             notices, cursor = toasts.since(cursor)
@@ -157,9 +161,9 @@ def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAP
     demo = demo or build_ui(ctrl)
     return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, head=HEAD, footer_links=[],
                                ssr_mode=False, show_error=True,
-                               # Chat exports live in the data folder (%APPDATA% on Windows), which Gradio
-                               # otherwise refuses to serve.
-                               allowed_paths=[str(data_dir() / "exports")],
+                               # Chat exports and files sent in chats live in the data folder (%APPDATA% on
+                               # Windows), which Gradio otherwise refuses to serve.
+                               allowed_paths=[str(data_dir() / "exports"), str(attachments_dir())],
                                favicon_path=str(STATIC_DIR / "favicon.png"))
 
 

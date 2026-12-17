@@ -20,7 +20,7 @@ from typing import Any
 
 from ..config import history_db_path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TITLE_MAX = 60
 
 
@@ -49,6 +49,15 @@ class Message:
     prompt_tokens: int | None = None
     ttft_ms: float | None = None
     tok_per_s: float | None = None
+    attachments: str | None = None  # JSON list of {"path", "name", "kind"}: files sent with a user message
+
+    @property
+    def files(self) -> list[dict[str, Any]]:
+        try:
+            items = json.loads(self.attachments) if self.attachments else []
+        except ValueError:
+            return []
+        return [a for a in items if isinstance(a, dict) and isinstance(a.get("path"), str)]
 
 
 _EMPTY_HASH = hashlib.sha256(b"").hexdigest()
@@ -141,6 +150,15 @@ class HistoryStore:
                 ) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS idx_thread_points_thread ON thread_points(thread_id);
             """)
+        if version < 3:
+            # Files sent with a message (images for vision models, text files), and the model and parameters
+            # a dashboard chat last used, so reopening it picks them up again.
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}
+            if "attachments" not in columns:
+                self._db.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(threads)")}
+            if "settings" not in columns:
+                self._db.execute("ALTER TABLE threads ADD COLUMN settings TEXT")
         if version < SCHEMA_VERSION:
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -181,8 +199,37 @@ class HistoryStore:
     def rename_thread(self, thread_id: int, title: str) -> None:
         self._run("UPDATE threads SET title=? WHERE id=?", (make_title(title), thread_id))
 
-    def delete_thread(self, thread_id: int) -> None:
+    def delete_thread(self, thread_id: int) -> list[str]:
+        """Delete a chat; returns the paths of the files sent in it, for the caller to remove."""
+        files = self.attachment_paths(thread_id)
         self._run("DELETE FROM threads WHERE id=?", (thread_id,))
+        return files
+
+    def attachment_paths(self, thread_id: int | None = None) -> list[str]:
+        """Files referenced by one chat's messages (or by every chat)."""
+        sql = "SELECT attachments FROM messages WHERE attachments IS NOT NULL"
+        rows = self._all(sql + " AND thread_id=?", (thread_id,)) if thread_id is not None else self._all(sql)
+        out: list[str] = []
+        for r in rows:
+            out += [a["path"] for a in Message(0, 0, "", "", None, None, 0, attachments=r["attachments"]).files]
+        return out
+
+    def thread_settings(self, thread_id: int) -> dict[str, Any]:
+        """The model and parameters a dashboard chat last used ({} if none were saved)."""
+        row = self._one("SELECT settings FROM threads WHERE id=?", (thread_id,))
+        try:
+            value = json.loads(row["settings"]) if row and row["settings"] else {}
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def set_thread_settings(self, thread_id: int, settings: dict[str, Any]) -> None:
+        self._run("UPDATE threads SET settings=? WHERE id=?", (json.dumps(settings), thread_id))
+
+    def all_threads(self) -> list[Thread]:
+        return [_thread(r) for r in self._all(
+            "SELECT t.*, (SELECT COUNT(*) FROM messages m WHERE m.thread_id=t.id) AS n FROM threads t "
+            "ORDER BY t.created_at, t.id")]
 
     def get_thread(self, thread_id: int) -> Thread | None:
         row = self._one(
@@ -222,13 +269,14 @@ class HistoryStore:
     def add_message(self, thread_id: int, role: str, content: str, *, thinking: str | None = None,
                     model: str | None = None, at: float | None = None, eval_count: int | None = None,
                     eval_ms: float | None = None, prompt_tokens: int | None = None,
-                    ttft_ms: float | None = None, tok_per_s: float | None = None) -> int:
+                    ttft_ms: float | None = None, tok_per_s: float | None = None,
+                    attachments: Sequence[dict[str, Any]] = ()) -> int:
         now = at or time.time()
         ids = self._tx([
             ("INSERT INTO messages(thread_id, role, content, thinking, model, created_at, eval_count, eval_ms, "
-             "prompt_tokens, ttft_ms, tok_per_s) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+             "prompt_tokens, ttft_ms, tok_per_s, attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
              (thread_id, role, _text(content), thinking, model, now, eval_count, eval_ms, prompt_tokens,
-              ttft_ms, tok_per_s)),
+              ttft_ms, tok_per_s, json.dumps(list(attachments)) if attachments else None)),
             ("UPDATE threads SET updated_at=?, model=COALESCE(?, model) WHERE id=?", (now, model, thread_id)),
         ])
         return ids[0]
@@ -236,6 +284,10 @@ class HistoryStore:
     def messages(self, thread_id: int) -> list[Message]:
         rows = self._all("SELECT * FROM messages WHERE thread_id=? ORDER BY id", (thread_id,))
         return [Message(**{k: r[k] for k in r.keys()}) for r in rows]
+
+    def delete_messages_from(self, thread_id: int, message_id: int) -> None:
+        """Drop ``message_id`` and everything after it in the chat (to regenerate or edit a turn)."""
+        self._run("DELETE FROM messages WHERE thread_id=? AND id>=?", (thread_id, message_id))
 
     # ------------------------------------------------------------ external conversations
     def record_external_turn(self, source: str, model: str | None, request_messages: Sequence[dict[str, Any]],

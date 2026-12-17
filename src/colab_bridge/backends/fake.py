@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import itertools
 import time
+from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 
@@ -45,6 +47,7 @@ class FakeBackend:
         start_balance: float = 200.0,
         preinstalled_models: tuple[str, ...] = (),
         auth_ok: bool = True,
+        drive_cache: dict[str, int] | None = None,  # model -> size: a simulated Drive cache (None: cache off)
     ):
         self.eligible = eligible
         self.full_tiers = dict(full_tiers or {})
@@ -59,6 +62,8 @@ class FakeBackend:
         self._ids = itertools.count(1)
         self.heartbeats = 0
         self.provision_attempts: list[str] = []
+        self.drive_cache = drive_cache
+        self.saved: list[str] = []
 
     async def accelerators(self) -> list[AcceleratorOption]:
         return [AcceleratorOption(a, eligible=a in self.eligible) for a in FAKE_GPUS]
@@ -86,6 +91,26 @@ class FakeBackend:
         self._started[runtime_id] = (time.time(), burn)
         return RuntimeHandle(runtime_id, accelerator, gpu_name=name, vram_total_gb=vram,
                              created_at=time.time(), extra={"env": dict(ollama_env)})
+
+    async def restore_model(self, handle: RuntimeHandle, model: str) -> AsyncIterator[dict[str, Any]]:
+        if self.drive_cache is None or model not in self.drive_cache:
+            return
+        total = self.drive_cache[model]
+        for done in (0, total // 2, total):
+            await asyncio.sleep(self.delay / 10)
+            yield {"status": "restoring from Drive", "completed": done, "total": total}
+        self.server(handle).fake.models.add(model)
+        yield {"status": "success", "from_cache": True}
+
+    async def save_model(self, handle: RuntimeHandle, model: str) -> str | None:
+        if self.drive_cache is None:
+            return None
+        await asyncio.sleep(self.delay / 10)
+        if model in self.drive_cache:
+            return "DONE already"
+        self.drive_cache[model] = 17_000_000_000
+        self.saved.append(model)
+        return "DONE saved 17.0 GB"
 
     def server(self, handle: RuntimeHandle) -> FakeOllamaServer:
         try:

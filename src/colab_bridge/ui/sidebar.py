@@ -20,7 +20,9 @@ if TYPE_CHECKING:
     from ..controller import AppController
 
 IDLE_CHOICES = [("15 min", 15), ("30 min", 30), ("60 min", 60), ("Off", 0)]
-PAGES = [("Chat", "chat"), ("GPUs & Models", "guide"), ("API & Logs", "logs"), ("Setup", "setup")]
+WAIT_CHOICES = [("3 min", 3), ("15 min", 15), ("30 min", 30), ("2 hours", 120), ("Until I stop", 0)]
+PAGES = [("Chat", "chat"), ("GPUs & Models", "guide"), ("API & Logs", "logs"), ("Health", "health"),
+         ("Setup", "setup")]
 BRAND_HTML = (f'<div class="cb-brand">{views.brand_svg()}<span class="cb-brand-name">{APP_TITLE}</span></div>')
 GPU_HEAD_HTML = ('<div class="cb-gpu-head"><b>Colab GPU</b><span>Starts in 2 to 4 minutes. Released when you '
                  'stop it, go idle or quit.</span></div>')
@@ -59,12 +61,21 @@ def build_protections(ctrl: AppController, ui: SimpleNamespace) -> None:
                                    "too big for the GPU. Applies from the next start.")
     ui.idle = gr.Radio(label="Stop when idle for", choices=IDLE_CHOICES, value=s.idle_timeout_minutes
                        if s.idle_timeout_minutes in (15, 30, 60, 0) else 30, elem_classes="cb-seg")
+    ui.queue_wait = gr.Radio(label="When every GPU is taken, keep trying for", choices=WAIT_CHOICES,
+                             value=_wait_value(s.queue_wait_minutes), elem_classes="cb-seg",
+                             info="Waiting costs nothing: units are only spent once Colab assigns a machine.")
+    ui.max_rate = gr.Number(label="Auto: skip GPUs costing more than this many units an hour (0 = any)",
+                            value=s.auto_max_units_per_hour or 0, minimum=0, precision=1)
     with gr.Row():
         ui.cap = gr.Number(label="Stop after this many units per session (0 = no limit)",
                            value=s.session_unit_cap, minimum=0, precision=1)
         ui.floor = gr.Number(label="Don't start below this balance (units)", value=s.min_balance_units,
                              minimum=0, precision=1)
     ui.settings_msg = gr.Markdown("", elem_classes="cb-status")
+
+
+def _wait_value(minutes: int) -> int:
+    return minutes if minutes in {v for _, v in WAIT_CHOICES} else 30
 
 
 async def accelerator_choices(ctrl: AppController) -> tuple[list[tuple[str, str]], str]:
@@ -172,6 +183,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.idle.input(saver("idle_timeout_minutes", int), ui.idle, ui.settings_msg)
     ui.stop_on_sleep.input(saver("stop_on_sleep", bool), ui.stop_on_sleep, ui.settings_msg)
     ui.high_ram.input(saver("high_ram", bool), ui.high_ram, ui.settings_msg)
+    ui.queue_wait.input(saver("queue_wait_minutes", int), ui.queue_wait, ui.settings_msg)
+    ui.max_rate.input(saver("auto_max_units_per_hour", lambda v: float(v) if v else None), ui.max_rate,
+                      ui.settings_msg)
     ui.cap.input(saver("session_unit_cap", lambda v: float(v) if v else None), ui.cap, ui.settings_msg)
     ui.floor.input(saver("min_balance_units", lambda v: float(v or 0)), ui.floor, ui.settings_msg)
 
@@ -179,10 +193,12 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         """Built once at server start: re-read on every page load, so a reload shows what's saved."""
         s = ctrl.settings
         idle = s.idle_timeout_minutes if s.idle_timeout_minutes in (15, 30, 60, 0) else 30
-        return s.auto_start_on_request, s.stop_on_sleep, s.high_ram, idle, s.session_unit_cap, s.min_balance_units
+        return (s.auto_start_on_request, s.stop_on_sleep, s.high_ram, idle, _wait_value(s.queue_wait_minutes),
+                s.auto_max_units_per_hour or 0, s.session_unit_cap, s.min_balance_units)
 
     ui.demo.load(current_protections, None,
-                 [ui.auto_start, ui.stop_on_sleep, ui.high_ram, ui.idle, ui.cap, ui.floor])
+                 [ui.auto_start, ui.stop_on_sleep, ui.high_ram, ui.idle, ui.queue_wait, ui.max_rate, ui.cap,
+                  ui.floor])
 
 
 def button_states(ctrl: AppController) -> tuple[Any, Any, Any, Any, Any]:

@@ -13,18 +13,20 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from . import attachments
 from .backends.base import BackendError, RuntimeGone
 from .catalog.fit import DEFAULT_CONTEXT
 from .proxy.wake import WakeFailed, WakeRefused
 
 if TYPE_CHECKING:
     from .controller import AppController
+    from .store.db import Message
 
 log = logging.getLogger(__name__)
 
@@ -91,12 +93,49 @@ class ChatEvent:
     stats: dict[str, Any] = field(default_factory=dict)
 
 
-def _messages_for(ctrl: AppController, thread_id: int, system: str) -> list[dict[str, str]]:
-    msgs = [{"role": "system", "content": system}] if system.strip() else []
+def _messages_for(ctrl: AppController, thread_id: int, system: str) -> list[dict[str, Any]]:
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": system}] if system.strip() else []
     for m in ctrl.store.messages(thread_id):
         if m.role in ("user", "assistant", "system", "tool") and (m.content or m.role == "user"):
-            msgs.append({"role": m.role, "content": m.content})
+            msg: dict[str, Any] = {"role": m.role, "content": m.content}
+            if files := m.files:
+                msg["content"], images = attachments.for_model(m.content, files)
+                if images:
+                    msg["images"] = images
+            msgs.append(msg)
     return msgs
+
+
+def options_dict(opts: ChatOptions) -> dict[str, Any]:
+    """What a chat remembers about how it was last sent (restored when it's opened again)."""
+    return {"model": opts.model, "system": opts.system, "temperature": opts.temperature, "num_ctx": opts.num_ctx,
+            "think": opts.think}
+
+
+def nth_user_message(ctrl: AppController, thread_id: int, n: int) -> Message | None:
+    users = [m for m in ctrl.store.messages(thread_id) if m.role == "user"]
+    return users[n] if 0 <= n < len(users) else None
+
+
+def prepare_retry(ctrl: AppController, thread_id: int, n: int) -> Message:
+    """Regenerate the reply to the chat's ``n``-th message from you: drop everything after that message."""
+    msg = nth_user_message(ctrl, thread_id, n)
+    if msg is None:
+        raise LookupError("That message isn't in this chat any more")
+    after = [m.id for m in ctrl.store.messages(thread_id) if m.id > msg.id]
+    if after:
+        ctrl.store.delete_messages_from(thread_id, after[0])
+    return msg
+
+
+def prepare_edit(ctrl: AppController, thread_id: int, n: int) -> Message:
+    """Edit and resend the ``n``-th message from you: drop it and everything after it (its files are kept
+    for the resend)."""
+    msg = nth_user_message(ctrl, thread_id, n)
+    if msg is None:
+        raise LookupError("That message isn't in this chat any more")
+    ctrl.store.delete_messages_from(thread_id, msg.id)
+    return msg
 
 
 async def ensure_gpu(ctrl: AppController, model: str | None) -> AsyncIterator[ChatEvent]:
@@ -106,16 +145,26 @@ async def ensure_gpu(ctrl: AppController, model: str | None) -> AsyncIterator[Ch
     await ctrl.wake.ensure_ready(UI_CLIENT, model=model, from_ui=True, wait_s=WAKE_WAIT_S)
 
 
-async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str,
-                      opts: ChatOptions) -> AsyncIterator[ChatEvent]:
-    """Send ``user_text`` in ``thread_id`` (a new thread if None) and stream the reply."""
+async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str, opts: ChatOptions,
+                      files: Sequence[dict[str, Any]] = ()) -> AsyncIterator[ChatEvent]:
+    """Send ``user_text`` (and saved ``files``, see :mod:`attachments`) in ``thread_id`` (a new thread if
+    None) and stream the reply."""
+    if any(f.get("kind") == "image" for f in files):
+        caps = await model_capabilities(ctrl, opts.model)
+        if caps is not None and "vision" not in caps:
+            yield ChatEvent("error", f"{opts.model} can't read images. Choose a model with vision (in the GPUs & "
+                                     "Models list) or send the message without them.", thread_id)
+            return
     if thread_id is None or ctrl.store.get_thread(thread_id) is None:
-        thread_id = ctrl.store.create_thread(user_text, source=UI_SOURCE, model=opts.model)
+        title = user_text or (files[0].get("name", "") if files else "")
+        thread_id = ctrl.store.create_thread(title, source=UI_SOURCE, model=opts.model)
     yield ChatEvent("thread", thread_id=thread_id)
+    ctrl.store.set_thread_settings(thread_id, options_dict(opts))
     previous = ctrl.store.messages(thread_id)[-1:]
-    if not (previous and previous[0].role == "user" and previous[0].content == user_text):
+    if not (previous and previous[0].role == "user" and previous[0].content == user_text
+            and [f["path"] for f in previous[0].files] == [f["path"] for f in files]):
         # A resend after the GPU failed to start (or a reply stopped before any text) mustn't store it twice.
-        ctrl.store.add_message(thread_id, "user", user_text, model=opts.model)
+        ctrl.store.add_message(thread_id, "user", user_text, model=opts.model, attachments=files)
 
     try:
         async for ev in ensure_gpu(ctrl, opts.model):
@@ -221,11 +270,86 @@ def context_warning(stats: dict[str, Any], num_ctx: int | None) -> str | None:
     label = f"{limit // 1024}k" if limit >= 1024 else str(limit)
     if used >= 0.98 * limit:
         return (f"This chat no longer fits the {label}-token context: the model can't see its start any more. "
-                "Raise Context under Parameters, or start a new chat.")
+                "Summarise and continue starts a new chat from a summary, or raise Context under Parameters.")
     if used >= 0.85 * limit:
         return (f"This chat fills {100 * used / limit:.0f}% of the {label}-token context. Soon the model stops "
-                "seeing its start: raise Context under Parameters, or start a new chat.")
+                "seeing its start: Summarise and continue starts a new chat from a summary, or raise Context "
+                "under Parameters.")
     return None
+
+
+SUMMARY_PROMPT = (
+    "Write a summary of our conversation so far, so that it can be continued in a new chat that won't see any "
+    "of the messages above. Keep every fact, decision, name, number, file, piece of code and open question that "
+    "later turns may need. Use short notes under headings. Write only the summary.")
+SUMMARY_NOTE = "Summary of the chat \u201c{title}\u201d, which was getting too long for the model to see whole:"
+
+
+async def stream_summary(ctrl: AppController, thread_id: int, opts: ChatOptions) -> AsyncIterator[ChatEvent]:
+    """Summarise a long chat and start a new one from the summary ("summarise and continue").
+
+    Streams the summary as ``content`` events, then a ``thread`` event with the new chat (which keeps the old
+    one's settings) and ``done``. The old chat is left as it is. Nothing is created if the summary fails.
+    """
+    old = ctrl.store.get_thread(thread_id)
+    if old is None:
+        yield ChatEvent("error", "That chat no longer exists.")
+        return
+    try:
+        async for ev in ensure_gpu(ctrl, opts.model):
+            yield ev
+    except (WakeRefused, WakeFailed, TimeoutError) as exc:
+        yield ChatEvent("error", f"The GPU didn't start: {exc}")
+        return
+    messages = _messages_for(ctrl, thread_id, opts.system)
+    messages.append({"role": "user", "content": SUMMARY_PROMPT})
+    body: dict[str, Any] = {"model": opts.model, "messages": messages, "stream": True,
+                            "options": {"temperature": 0.2, **({"num_ctx": opts.num_ctx} if opts.num_ctx else {})}}
+    if opts.think in THINK_LEVELS:  # a model that always thinks (gpt-oss): as little as it allows
+        body["think"] = "low"
+    elif think_value(opts.think) is not None:  # summarising needs no thinking
+        body["think"] = False
+    yield ChatEvent("status", f"Summarising \u201c{old.title}\u201d with {opts.model}...")
+    parts: list[str] = []
+    stats: dict[str, Any] = {}
+    with ctrl.activity.active():
+        try:
+            for _attempt in range(2):
+                retry = None
+                async with contextlib.aclosing(_one_request(ctrl, body)) as events:
+                    async for ev in events:
+                        ctrl.activity.touch()
+                        if ev.kind in ("retry-pull", "retry-no-think"):
+                            retry = ev.kind
+                            break
+                        if ev.kind == "content":
+                            parts.append(ev.text)
+                            yield ChatEvent("content", ev.text)
+                        elif ev.kind == "done":
+                            stats = ev.stats
+                if retry == "retry-no-think":
+                    body.pop("think", None)
+                    continue
+                if retry == "retry-pull":
+                    raise _ChatError(f"{opts.model} isn't on the GPU any more; send a message to download it.")
+                break
+        except _ChatError as exc:
+            yield ChatEvent("error", str(exc))
+            return
+        except (httpx.TransportError, RuntimeGone) as exc:
+            yield ChatEvent("error", f"Lost the connection to the GPU: {exc}")
+            return
+    summary = "".join(parts).strip()
+    if not summary:
+        yield ChatEvent("error", "The model returned an empty summary; the chat was left as it is.")
+        return
+    new_id = ctrl.store.create_thread(f"{old.title} (continued)", source=UI_SOURCE, model=opts.model)
+    ctrl.store.set_thread_settings(new_id, options_dict(opts))
+    ctrl.store.add_message(new_id, "assistant", f"{SUMMARY_NOTE.format(title=old.title)}\n\n{summary}",
+                           model=opts.model, eval_count=stats.get("eval_count"), eval_ms=stats.get("eval_ms"),
+                           tok_per_s=stats.get("tok_per_s"))
+    yield ChatEvent("thread", thread_id=new_id)
+    yield ChatEvent("done", thread_id=new_id, stats=stats)
 
 
 class _ChatError(Exception):
@@ -277,6 +401,12 @@ async def model_thinking_options(ctrl: AppController, model: str | None) -> list
     model = (model or "").strip()
     if not model:
         return []
+    return thinking_options(model, await model_capabilities(ctrl, model))
+
+
+async def model_capabilities(ctrl: AppController, model: str) -> tuple[str, ...] | list[str] | None:
+    """What ``model`` can do ("vision", "thinking", "tools", ...): Ollama's answer when a GPU runs, else the
+    catalog's; None when neither knows."""
     entry = ctrl.catalog.model(model)
     caps: tuple[str, ...] | list[str] | None = entry.capabilities if entry and entry.capabilities else None
     if ctrl.runtime.ready:  # the model on the GPU is the truth (the catalog can be out of date)
@@ -287,4 +417,4 @@ async def model_thinking_options(ctrl: AppController, model: str | None) -> list
                 caps = r.json()["capabilities"]
         except (httpx.HTTPError, RuntimeGone, ValueError) as exc:
             log.debug("Couldn't read %s's capabilities: %s", model, exc)
-    return thinking_options(model, caps)
+    return caps

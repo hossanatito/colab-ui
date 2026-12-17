@@ -74,7 +74,8 @@ for each step in order:
 | Sign in | `gcloud auth login` | Opens your browser to sign in with your Google AI Pro account |
 | Project | `gcloud projects create gc-labs-…` (or use one you have) | Google requires a project to call the Colab API |
 | Enable the API | `gcloud services enable colaboratory.googleapis.com` | Turns on the Colab API for that project |
-| App credential | `gcloud auth application-default login --scopes=…` | Opens your browser again; this is the sign-in the app uses |
+| Drive API | `gcloud services enable drive.googleapis.com` | Only shown when the model cache on Drive is on |
+| App credential | `gcloud auth application-default login --scopes=…` | Opens your browser again; this is the sign-in the app uses. With the model cache on, it also asks for Drive access (only to files the app creates) |
 | Quota project | `gcloud auth application-default set-quota-project …` | Bills API quota (not compute units) to your project; it's free |
 
 **Security notes** (also shown in the tab):
@@ -111,6 +112,22 @@ for each step in order:
 
 You don't have to press Start GPU: sending a chat message starts it for you.
 
+If every GPU is taken, *Auto* keeps trying (every 8 seconds at first, then once a minute) for up to
+30 minutes, and the top bar shows how long it has waited. **Stop waiting** gives up. Change the wait
+under Setup → GPU protections → *When every GPU is taken, keep trying for*, up to *Until I stop*.
+
+More in the chat:
+
+- **Retry** under a reply asks again; **Edit** on your message changes it and sends it again. Both drop
+  what came after.
+- **Attach** images (for models that see, such as Qwen 3.6, Gemma 4 and Llama 4) and text files (code, CSV,
+  Markdown, JSON). Each file shows as its own bubble. PDFs and Office files aren't supported.
+- Each chat **remembers its model and parameters**; opening it brings them back.
+- When a chat fills 85% of the context window, **Summarise and continue** starts a new chat that begins
+  with a summary of this one.
+- **Export** saves the open chat as Markdown; **Export all chats** saves a zip with every chat as
+  Markdown, all of them as JSON, and their files.
+
 The top bar shows the state, GPU, memory use, last speed, session time, **units used this session**
 and your **balance** with the hours it lasts at the current rate.
 
@@ -138,6 +155,26 @@ Strength combines memory (which models fit) and memory bandwidth (how fast they 
 scale of 1 to 5.
 
 The rates are fallbacks. While a GPU runs, the app shows the live rate that Colab reports.
+
+### Health page
+
+One row each for the GPU machine, Ollama (with its version), the connection to the GPU, the last
+heartbeat, the dead-man's switch (minutes left before the VM ends itself if the app goes quiet), idle
+shutdown, the local API and the Google sign-in. **Check now** runs a heartbeat at once.
+
+### Keep models on Google Drive
+
+Turn on **Keep downloaded models on Google Drive** under Setup → *Model cache on Google Drive*. After
+a model downloads on the GPU, the app copies it to a *GC-Labs model cache* folder on your Drive, in
+the background. The next GPU copies it from Drive in a fraction of the time instead of downloading it
+again; if that fails, it downloads as before.
+
+- It uses your Drive storage: a 27B model takes about 17 GB, and free accounts have 15 GB. A model
+  that doesn't fit is skipped, with a notice. Models that share layers store them once.
+- A model copied from Drive is the version you saved. To get a newer one, empty the cache.
+- The app can see only the files it creates on your Drive (the `drive.file` permission).
+- Turning it on adds two Setup steps: **Turn on the Drive API** and the sign-in again with Drive access.
+- **Check the cache** lists what it holds and the space used; **Empty the cache** deletes the folder.
 
 ### Use it from other apps (the local API)
 
@@ -194,6 +231,8 @@ instead and tells you when it starts. It never takes over the port of your local
 | **Crash recovery**: the next launch releases a runtime the app left behind. A notebook you opened yourself in Colab is never touched, only reported. | Always | — |
 | **Minimum balance**: refuse to start when your balance is below this. | 5 units | *Don't start below this balance* |
 | **Session cap**: stop after this many units in one session. | No limit | *Stop after this many units per session* |
+| **Auto price limit**: *Auto* skips GPUs that cost more than this per hour. | No limit | *Auto: skip GPUs costing more than this many units an hour* |
+| **Wait for a free GPU**: how long *Auto* keeps trying when every GPU is taken. | 30 min | *When every GPU is taken, keep trying for* |
 | **Auto-start on request**: an app's request starts the GPU. Turn it off and such requests get a clear "GPU is off" error instead. It won't restart within 5 minutes of an idle stop. | On | *Start the GPU when an app sends a request*, or the tray menu |
 
 The **tray icon** shows the state at a glance: grey off, amber starting or stopping, green ready,
@@ -207,8 +246,9 @@ starts the GPU, when idle shutdown is about to happen and when a budget rule sto
 
 **Where is my data?** In `%APPDATA%\GC-Labs\`: `settings.json`, `history.db` (chat history),
 `logs\`. Run `.venv\Scripts\python -m colab_bridge --where` to print the folder. The API key is kept in
-Windows Credential Manager, and the Google credential is the one `gcloud` keeps. Nothing is uploaded except your prompts
-to your own Colab GPU.
+Windows Credential Manager, and the Google credential is the one `gcloud` keeps. Files you attach are kept in
+`attachments\`. Nothing is uploaded except your prompts and files to your own Colab GPU and, if you turn on the
+model cache, models to your own Google Drive.
 
 **Does it cost anything when the GPU is off?** No. Units are used only while a GPU runtime exists.
 The top bar shows when one is running, and so does the tray icon.

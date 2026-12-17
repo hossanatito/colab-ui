@@ -10,12 +10,15 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from .. import attachments
 from ..catalog.catalog import GRADE_MAX, GpuTier, GpuVariant
 from ..catalog.fit import CONTEXT_CHOICES, DEFAULT_CONTEXT, FitVerdict
 from ..runtime.state import RuntimeState as S
 
 if TYPE_CHECKING:
     from ..controller import AppController, Snapshot
+    from ..drive_cache import CacheStatus
+    from ..health import Check
 
 STATE_STYLE: dict[S, tuple[str, str]] = {
     S.DISCONNECTED: ("GPU off", "off"),
@@ -31,6 +34,7 @@ STATE_STYLE: dict[S, tuple[str, str]] = {
 }
 
 E = html.escape
+SUMMARY_AT = 0.85  # the share of the context window at which the chat warns and offers a summary
 
 
 def fmt_duration(seconds: float) -> str:
@@ -100,6 +104,38 @@ def header_html(snap: Snapshot, *, auto_start: bool) -> str:
     )
 
 
+# ---------------------------------------------------------------------------- model cache
+
+def cache_status_html(st: CacheStatus | None, note: str = "") -> str:
+    """The Drive cache's state on the Setup page."""
+    if st is None:
+        return f'<p class="cb-sub">{E(note)}</p>'
+    free = f" · {fmt_gb(st.free_bytes)} free on Drive" if st.free_bytes is not None else ""
+    if st.state == "ok":
+        names = ", ".join(st.models)
+        return (f'<p class="cb-sub"><b>{len(st.models)} model{"s" if len(st.models) != 1 else ""} cached</b> '
+                f"({fmt_gb(st.used_bytes)}){free}: {E(names)}</p>")
+    if st.state == "empty":
+        return (f'<p class="cb-sub"><b>Ready.</b> Nothing cached yet: the next model the GPU downloads is saved '
+                f"here{free}.</p>")
+    return f'<p class="cb-sub">⚠ {E(st.detail)}</p>'
+
+
+# ---------------------------------------------------------------------------- health
+
+def health_html(checks: list[Check]) -> str:
+    """The Health page's list: a status dot, the part, what it's doing now, and a line of detail."""
+    rows = "".join(
+        f'<li class="cb-hrow cb-h-{c.level}"><span class="cb-hdot" aria-hidden="true"></span>'
+        f'<span class="cb-hname">{E(c.name)}</span><span class="cb-hval">{E(c.value)}</span>'
+        f'<span class="cb-hnote">{E(c.note)}</span></li>' for c in checks)
+    bad = sum(c.level == "bad" for c in checks)
+    warn = sum(c.level == "warn" for c in checks)
+    summary = (f"{bad} problem{'s' if bad != 1 else ''}" if bad else
+               f"{warn} thing{'s' if warn != 1 else ''} to watch" if warn else "All good")
+    return f'<p class="cb-hsum">{E(summary)}</p><ul class="cb-health" role="list">{rows}</ul>'
+
+
 # ---------------------------------------------------------------------------- brand
 
 def brand_svg(title: str = "", uid: str = "a") -> str:
@@ -123,15 +159,25 @@ def empty_chat_html() -> str:
             "Choose the model and how much it thinks just above the message box.</p></div>")
 
 
+def context_used(ctrl: AppController, thread_id: int | None) -> int:
+    """Tokens the chat's next turn re-sends: the last reply's prompt plus its answer (0 if unknown)."""
+    if thread_id is None:
+        return 0
+    for m in reversed(ctrl.store.messages(thread_id)):
+        if m.role == "assistant" and (m.prompt_tokens or m.eval_count):
+            return (m.prompt_tokens or 0) + (m.eval_count or 0)
+    return 0
+
+
+def needs_summary(ctrl: AppController, thread_id: int | None, num_ctx: int | None) -> bool:
+    """Offer "Summarise and continue" once a chat fills most of its context window."""
+    return context_used(ctrl, thread_id) >= SUMMARY_AT * int(num_ctx or DEFAULT_CONTEXT)
+
+
 def context_meter_html(ctrl: AppController, thread_id: int | None, num_ctx: int | None) -> str:
     """How much of the context window this chat fills, from the last reply's token counts."""
     limit = int(num_ctx or DEFAULT_CONTEXT)
-    used = 0
-    if thread_id is not None:
-        for m in reversed(ctrl.store.messages(thread_id)):
-            if m.role == "assistant" and (m.prompt_tokens or m.eval_count):
-                used = (m.prompt_tokens or 0) + (m.eval_count or 0)
-                break
+    used = context_used(ctrl, thread_id)
     pct = min(100.0, 100 * used / limit) if limit else 0.0
     warn = " warn" if pct >= 80 else ""
     if not used:
@@ -298,10 +344,10 @@ def fit_warning(ctrl: AppController, model: str | None, num_ctx: int | None) -> 
     if fit.verdict is FitVerdict.OFFLOAD:
         mc = m.max_context(variant, ctrl.catalog.reserve_mib)
         hint = f" Use {context_label(mc)} or less." if mc else " Pick a smaller model or a bigger GPU."
-        return f"⚠ Needs {need} but {variant.gpu_name} has {have}: it would spill to CPU and be very slow.{hint}"
+        return f"⚠ Needs {need} but {variant.gpu_name} has {have} usable: it would spill to CPU and be very slow.{hint}"
     if fit.verdict is FitVerdict.TIGHT:
-        return f"Tight fit: needs {need} of {have} on {variant.gpu_name}."
-    return f"Fits: needs {need} of {have} on {variant.gpu_name}."
+        return f"Tight fit: needs {need} of {have} usable on {variant.gpu_name}."
+    return f"Fits: needs {need} of {have} usable on {variant.gpu_name}."
 
 
 CONTEXT_DROPDOWN = [(context_label(c), c) for c in CONTEXT_CHOICES]
@@ -343,20 +389,37 @@ def safe_md(text: str | None) -> str:
     return "".join(parts)
 
 
-def chat_messages(ctrl: AppController, thread_id: int | None) -> list[dict[str, Any]]:
-    """Stored messages in the Chatbot's format; thinking becomes a collapsed block."""
+def chat_layout(ctrl: AppController, thread_id: int | None) -> list[tuple[dict[str, Any], int | None]]:
+    """Stored messages in the Chatbot's format, each with which of your messages (0-based) it shows, or None
+    for the model's. Thinking becomes a collapsed block; each file you sent is a message of its own."""
     if thread_id is None:
         return []
-    out: list[dict[str, Any]] = []
+    out: list[tuple[dict[str, Any], int | None]] = []
+    n = -1
     for m in ctrl.store.messages(thread_id):
         if m.role == "system":
             continue
+        if m.role == "user":
+            n += 1
+            out += [(e, n) for e in attachments.chatbot_entries(safe_md(m.content), m.files)]
+            continue
         if m.thinking:
-            out.append({"role": "assistant", "content": safe_md(m.thinking),
-                        "metadata": {"title": "Thinking", "status": "done"}})
-        if m.role in ("user", "assistant") and (m.content or not m.thinking):
-            out.append({"role": m.role, "content": safe_md(m.content)})
+            out.append(({"role": "assistant", "content": safe_md(m.thinking),
+                         "metadata": {"title": "Thinking", "status": "done"}}, None))
+        if m.role == "assistant" and (m.content or not m.thinking):
+            out.append(({"role": "assistant", "content": safe_md(m.content)}, None))
     return out
+
+
+def chat_messages(ctrl: AppController, thread_id: int | None) -> list[dict[str, Any]]:
+    return [entry for entry, _ in chat_layout(ctrl, thread_id)]
+
+
+def user_turn_at(ctrl: AppController, thread_id: int, index: Any) -> int | None:
+    """Which of your messages the Chatbot message at ``index`` belongs to (for retry and edit)."""
+    i = index[0] if isinstance(index, (list, tuple)) else int(index)
+    layout = chat_layout(ctrl, thread_id)
+    return layout[i][1] if 0 <= i < len(layout) else None
 
 
 def requests_rows(ctrl: AppController, limit: int = 200) -> list[list[Any]]:
