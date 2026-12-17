@@ -352,3 +352,30 @@ dot), the shortcut `.ico` and the favicon, and as matching SVG in the dashboard.
 2. Qwen3 8B or DeepSeek-R1 32B with Thinking off answers with no thinking block.
 3. Devstral or Gemma 4: the thinking choice is hidden and chat works.
 4. The new tray icon reads on the taskbar; `install_shortcut.ps1` gives the shortcuts the new icon.
+
+## 7. Features after the review (December 2026)
+
+Built and tested against `FakeBackend` and a stand-in Drive API (321 tests, plus browser checks); not yet
+run on real Colab or real Google Drive.
+
+- **Waiting for a GPU:** when every GPU is full, *Auto* keeps retrying (8, 15, 25, 30 s, then every
+  minute) up to the *keep trying for* setting (30 min by default; 3 min to *Until I stop*). An optional hourly
+  price limit for *Auto* skips dearer GPUs, and refuses to start when every GPU is over it.
+- **Health page:** GPU machine, Ollama version, tunnel, last heartbeat, dead-man's switch countdown, idle
+  shutdown, local API, Google sign-in; *Check now* runs a heartbeat.
+- **Chat:** Retry and Edit (both drop what follows), image and text attachments (images only for models
+  with vision; files stored under `attachments/`), per-chat model and parameters (history schema v3),
+  *Summarise and continue* at 85% of the context window, and *Export all chats* (zip of Markdown, JSON
+  and files). Export now downloads on the first click.
+- **Model cache on Drive** (off by default): a stdlib job on the VM copies a pulled model's manifest and
+  blobs to a *GC-Labs model cache* folder (resumable uploads, sha256-checked, shared layers stored once,
+  skipped when Drive is short of space) and restores it on the next machine before trying the registry.
+  The VM gets a `drive.file` token, renewed by the heartbeat. Setup adds *Turn on the Drive API* and asks
+  for the Drive scope in the sign-in step.
+
+**Still to check on real Colab:**
+1. With the cache on, the first pull of `qwen3.6:27b` is saved to Drive, and a new machine restores it
+   and reaches Ready faster than a download.
+2. gcloud's sign-in accepts the `drive.file` scope for the account.
+3. An L4 request at a busy time waits and starts once one frees up.
+
