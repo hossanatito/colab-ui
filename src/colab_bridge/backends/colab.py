@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
@@ -39,6 +40,7 @@ from .base import (
     CapacityUnavailable,
     GpuMetrics,
     ProgressCallback,
+    ReservedCallback,
     RuntimeGone,
     RuntimeHandle,
     call_progress,
@@ -54,6 +56,7 @@ PROVISION_TIMEOUT_S = 600  # Colab's own operation; usually 4-7 s, longer when a
 AGENT_READY_TIMEOUT_S = 900  # install + first start; ~40 s measured, generous for slow mirrors
 PROXY_TOKEN_MARGIN_S = 10 * 60  # refresh the runtime's proxy token when it has less than this left
 MIB_PER_GB = 1024
+INSTALL_HEARTBEAT_S = 60  # keep the dead-man's switch fed while a slow install runs
 
 Sleep = Callable[[float], Awaitable[Any]]
 
@@ -125,12 +128,20 @@ class ColabBackend:
 
     # ------------------------------------------------------------------ start
     async def provision(self, accelerator: str, ollama_env: dict[str, str],
-                        on_progress: ProgressCallback) -> RuntimeHandle:
+                        on_progress: ProgressCallback, on_reserved: ReservedCallback | None = None) -> RuntimeHandle:
         await call_progress(on_progress, RuntimeState.PROVISIONING, f"Requesting {accelerator} from Colab")
         colab = await self.colab()
+        # Name the runtime ourselves, and record the name before asking, so a timeout, a cancel or
+        # a crash during the create still leaves something to delete (Colab may finish the create).
+        runtime_id = new_runtime_id()
+        if on_reserved is not None:
+            on_reserved(runtime_id)
         try:
-            rt = await colab.start(accelerator.lower(), timeout=PROVISION_TIMEOUT_S)
-        except Exception as exc:
+            rt = await colab.start(accelerator.lower(), runtime_id=runtime_id, timeout=PROVISION_TIMEOUT_S)
+        except BaseException as exc:
+            await self._delete_quietly(runtime_id)
+            if not isinstance(exc, Exception):
+                raise
             raise _classify(exc, f"Requesting {accelerator}", capacity=True) from exc
         log.info("Colab runtime %s (%s) assigned", rt.id, accelerator)
         try:
@@ -194,8 +205,14 @@ class ColabBackend:
     async def _follow_agent(self, rt: Any, on_progress: ProgressCallback) -> str:
         """Wait for the agent's READY line; returns the Ollama version."""
         deadline = time.monotonic() + AGENT_READY_TIMEOUT_S
-        shown = ""
+        shown, fed = "", time.monotonic()
         while time.monotonic() < deadline:
+            if time.monotonic() - fed >= INSTALL_HEARTBEAT_S:  # a slow mirror mustn't trip the switch
+                fed = time.monotonic()
+                try:
+                    await self._write_heartbeat(rt)
+                except Exception as exc:
+                    log.warning("Heartbeat during install failed: %s", exc)
             text = await self._read(rt, AGENT_LOG) or ""
             if m := re.search(r"^AGENT READY version=(\S+)", text, re.M):
                 return m.group(1)
@@ -314,10 +331,13 @@ class ColabBackend:
         log.info("Colab runtime %s deleted", runtime_id)
 
     async def _delete_quietly(self, name: str) -> None:
-        try:
-            await asyncio.shield(self.release_by_id(name))
-        except Exception as exc:
-            log.error("Couldn't delete runtime %s: %s. Check colab.research.google.com.", name, exc)
+        """Delete, even if the caller is being cancelled: the delete runs on and logs its own failure."""
+        async def delete() -> None:
+            try:
+                await self.release_by_id(name)
+            except Exception as exc:
+                log.error("Couldn't delete runtime %s: %s. Check colab.research.google.com.", name, exc)
+        await asyncio.shield(asyncio.ensure_future(delete()))
 
     async def _close_tunnel(self, tunnel: Any) -> None:
         try:
@@ -337,6 +357,11 @@ class ColabBackend:
 CAPACITY_HINTS = ("RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "capacity", "unavailable", "quota",
                   "no backend", "not available", "insufficient")
 AUTH_HINTS = ("UNAUTHENTICATED", "invalid_grant", "Reauthentication", "invalid_token")
+
+
+def new_runtime_id() -> str:
+    """An RFC-1034 label (lowercase, starts with a letter, at most 63 chars) that marks it as ours."""
+    return f"gc-labs-{uuid.uuid4().hex[:16]}"
 
 
 def _classify(exc: BaseException, what: str, *, capacity: bool = False) -> BackendError:

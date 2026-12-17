@@ -4,9 +4,11 @@ Three independent checks, in order:
 
 1. **Host header** must be a loopback name. Stops DNS-rebinding attacks, where a
    web page makes ``evil.example`` resolve to 127.0.0.1 to reach this port.
-2. **Origin header**, when present (browsers always send it on cross-site
-   requests), must be on the allowlist. Stops any website you visit from
-   driving your GPU. Command-line tools and editor extensions send no Origin.
+2. **Origin header**, when present, must be on the allowlist. Stops any website
+   you visit from driving your GPU. A browser request from another site that
+   carries no Origin (an ``<img>``, a link, a ``<script>``) is told apart by its
+   ``Sec-Fetch-Site`` header and refused too. Command-line tools and editor
+   extensions send neither.
 3. **API key** (on by default): ``Authorization: Bearer <key>`` or ``x-api-key``.
 """
 
@@ -77,13 +79,17 @@ class AccessPolicy:
         return origin is None or normalise_origin(origin) in self.allowed_origins
 
     def check(self, *, method: str, path: str, host: str | None, origin: str | None,
-              authorization: str | None, x_api_key: str | None) -> Denied | None:
+              authorization: str | None, x_api_key: str | None,
+              fetch_site: str | None = None) -> Denied | None:
         if host_name(host) not in PROXY_HOST_NAMES:
             return Denied(403, "Requests must be addressed to localhost")
         if not self.origin_allowed(origin):
             return Denied(403, f"Origin {origin!r} is not allowed. Add it under Settings > Allowed origins "
                                "if you trust it.")
-        if method == "OPTIONS" or path in OPEN_PATHS or not self.require_key:
+        if origin is None and (fetch_site or "").lower() in ("cross-site", "same-site"):
+            return Denied(403, "Requests from web pages must come from an allowed origin")
+        open_path = path in OPEN_PATHS and method in ("GET", "HEAD")
+        if method == "OPTIONS" or open_path or not self.require_key:
             return None
         presented = x_api_key
         if not presented and authorization and authorization.lower().startswith("bearer "):

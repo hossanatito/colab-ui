@@ -154,3 +154,59 @@ async def test_unavailable_gpu_type_is_an_error_state(tmp_path):
     with pytest.raises(BackendError, match="not available"):
         await mgr.start("H100")
     assert mgr.state == S.ERROR
+
+
+async def test_stop_cancels_a_start_still_provisioning(tmp_path):
+    """Stop (or sleep, or shutdown) must not wait behind a slow create for the lock."""
+    mgr, _ = make(FakeBackend(delay=30), tmp_path)
+    start = asyncio.create_task(mgr.start("L4"))
+    while mgr.state != S.PROVISIONING:  # noqa: ASYNC110 (polling a test double is fine)
+        await asyncio.sleep(0)
+    await asyncio.wait_for(mgr.stop("user"), 2)
+    assert mgr.state == S.DISCONNECTED and mgr.handle is None
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    assert mgr.recorded_ids() == ["fake-1"]  # kept until a start-up sees it gone
+
+
+async def test_the_runtime_is_recorded_before_it_is_requested(tmp_path):
+    mgr, _ = make(FakeBackend(delay=0.2), tmp_path)
+    start = asyncio.create_task(mgr.start("L4"))
+    while mgr.persisted() is None:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert mgr.persisted()["phase"] == "provisioning" and mgr.handle is None  # a crash now still leaves a record
+    await start
+    record = mgr.persisted()
+    assert record["runtime_id"] == mgr.handle.runtime_id and record["phase"] == "running"
+
+
+async def test_release_recorded_deletes_leftovers_and_reports_others(tmp_path):
+    backend = FakeBackend()
+    (tmp_path / "other").mkdir()
+    other, _ = make(backend, tmp_path / "other")
+    foreign = await other.start("T4")
+    mgr, _ = make(backend, tmp_path)
+    h = await mgr.start("L4")
+    mgr._write_record("fake-99", phase="provisioning")  # a later failed start
+    mgr.handle = None  # the process "crashed"
+    released, others = await mgr.release_recorded()
+    assert released == [h.runtime_id] and others == [foreign.runtime_id]
+    assert mgr.persisted() is None and await backend.list_runtimes() == [foreign.runtime_id]
+
+
+async def test_a_record_from_another_backend_is_kept(tmp_path):
+    mgr, _ = make(FakeBackend(), tmp_path)
+    mgr.state_file.write_text('{"runtime_id": "gc-labs-1", "backend": "colab"}')
+    assert await mgr.release_recorded() == ([], [])
+    assert mgr.recorded_ids() == ["gc-labs-1"]
+
+
+async def test_a_failed_start_after_a_reclaim_reports_the_error(tmp_path):
+    backend = FakeBackend()
+    mgr, _ = make(backend, tmp_path)
+    await mgr.start("L4")
+    mgr.mark_reclaimed()
+    backend.eligible = ()
+    with pytest.raises(BackendError):
+        await mgr.start("L4")
+    assert mgr.state == S.ERROR  # was an InvalidTransition from Reclaimed

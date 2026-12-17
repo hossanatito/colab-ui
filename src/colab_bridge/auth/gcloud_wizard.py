@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -57,6 +58,9 @@ def find_gcloud() -> str | None:
                     return str(candidate)
     return None
 
+
+# Google's rules for project IDs, plus the legacy "example.com:my-project" form.
+PROJECT_ID = re.compile(r"(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]")
 
 @dataclass(frozen=True)
 class AdcStatus:
@@ -136,6 +140,10 @@ class GcloudWizard:
         return self._gcloud
 
     def steps(self, project: str, *, create_project: bool = True) -> list[Step]:
+        if not PROJECT_ID.fullmatch(project):
+            # The ID ends up on gcloud.cmd's command line, and cmd.exe reads & | < > ^ itself.
+            raise ValueError("A project ID is 6-30 lowercase letters, digits and hyphens, starting with a letter "
+                             "and not ending with a hyphen.")
         steps = []
         if not self.gcloud:
             steps.append(Step("install", "Install the Google Cloud CLI",

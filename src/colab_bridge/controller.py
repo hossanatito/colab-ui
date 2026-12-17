@@ -209,6 +209,7 @@ class AppController:
         merged = Settings.model_validate({**self.settings.model_dump(), **changes})
         for key in changes:
             setattr(self.settings, key, getattr(merged, key))
+        self.settings.keep(*changes)
         self.settings.save()
         self.bus.publish("settings", changed=sorted(changes))
         return self.settings
@@ -217,10 +218,15 @@ class AppController:
         """Download ``tag`` onto the running GPU, yielding Ollama's progress messages."""
         with self.activity.active():
             async for progress in self.runtime.pull(tag):
+                self.activity.touch()
                 yield progress
 
     async def start(self) -> None:
         """App start-up: background protections, and the first balance read."""
+        try:
+            self.store.prune_requests()  # the request log keeps the latest 10,000 calls
+        except Exception as exc:
+            log.warning("Couldn't trim the request log: %s", exc)
         self.guardians.start()
 
     async def start_runtime(self, accelerator: str | None = None, model: str | None = None) -> None:
@@ -262,10 +268,10 @@ class AppController:
         self._start_task = asyncio.get_running_loop().create_task(run(), name="ui-start")
 
     async def stop_runtime(self, reason: str = "user") -> None:
-        had_runtime = self.runtime.handle is not None
         await self.runtime.stop(reason)
-        if had_runtime:
-            self.budget.on_ended(reason)
+        if self.runtime.handle is None:  # released, or a start cancelled before it got a GPU
+            if self.budget.started_at is not None:
+                self.budget.on_ended(reason)
             self.metrics = None
 
     async def aclose(self) -> None:

@@ -2,7 +2,9 @@
 
 One job, so one kernel: it installs Ollama if needed, then supervises ``ollama serve`` for the
 life of the runtime. Its cell stays busy, which is what keeps Colab from reclaiming the VM as idle.
-Every few seconds it:
+The dead-man's switch runs in its own thread from the first second, before the install, and the
+agent never exits on its own: if the install or Ollama fails it keeps the switch running, so a VM
+the desktop lost track of still deletes itself. Every few seconds it:
 
 * restarts ``ollama serve`` if it exited;
 * writes ``metrics.json`` (GPU memory and use, RAM, loaded models) for the desktop's heartbeat;
@@ -21,7 +23,7 @@ from __future__ import annotations
 REMOTE_DIR = "/content/gc_labs"
 
 AGENT = r'''
-import json, os, shutil, subprocess, time, urllib.request
+import json, os, shutil, subprocess, threading, time, urllib.request
 
 BASE = "/content/gc_labs"
 cfg = json.load(open(BASE + "/config.json"))
@@ -30,21 +32,70 @@ ENV = dict(os.environ, **cfg.get("env", {}))
 def say(msg):
     print("AGENT " + msg, flush=True)
 
-def sh(cmd):
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+def sh(cmd, timeout):
+    try:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"timed out after {timeout} s: {cmd[:80]}", flush=True)
+        return 124
     if r.returncode:
         print((r.stdout + r.stderr)[-1500:], flush=True)
     return r.returncode
+
+# ---- dead-man's switch (armed first, in its own thread)
+def delete_self(hb):
+    url = "https://colaboratory.googleapis.com/v1beta/" + hb["runtime_name"] + "?allowMissing=true"
+    headers = {"Authorization": "Bearer " + hb["token"]}
+    if hb.get("quota_project"):
+        headers["X-Goog-User-Project"] = hb["quota_project"]
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, method="DELETE", headers=headers), timeout=30)
+        say(f"deadman DELETE status={r.status}")
+        return True
+    except Exception as e:
+        say(f"deadman DELETE failed {type(e).__name__} {getattr(e, 'code', '')}")
+        return False
+
+def deadman():
+    last_attempt = 0.0
+    while True:
+        time.sleep(5)
+        now = time.time()
+        try:
+            hb_path = BASE + "/heartbeat.json"
+            hb = json.load(open(hb_path))
+            age = now - os.path.getmtime(hb_path)
+        except Exception:
+            continue
+        limit = hb.get("deadman_seconds") or 0
+        # The token in the file is the only way to delete ourselves; with a long limit it would expire
+        # first. So act a little before it does, but never within 3 minutes of the last heartbeat.
+        left = (hb.get("token_expires_at") or 0) - os.path.getmtime(hb_path)
+        if limit and left > 0:
+            limit = min(limit, max(180, left - 120))
+        if limit and age > limit and now - last_attempt > 60:
+            last_attempt = now
+            say(f"deadman: no heartbeat for {age:.0f} s (limit {limit} s)")
+            delete_self(hb)
+
+threading.Thread(target=deadman, name="deadman", daemon=True).start()
+
+def hold(msg):
+    # Never exit: the switch thread lives only as long as this process does.
+    say("FAILED " + msg)
+    while True:
+        time.sleep(3600)
 
 # ---- install (skipped when this VM already has Ollama, e.g. after a reconnect)
 t0 = time.time()
 if shutil.which("ollama") is None:
     say("installing")
-    sh("apt-get -qq update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get -qq install -y zstd >/dev/null 2>&1")
-    rc = sh("curl -fsSL https://ollama.com/install.sh | sh")
+    sh("apt-get -qq update >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get -qq install -y zstd >/dev/null 2>&1",
+       timeout=300)
+    rc = sh("curl -fsSL --connect-timeout 30 --max-time 120 https://ollama.com/install.sh -o /tmp/ollama-install.sh"
+            " && sh /tmp/ollama-install.sh", timeout=900)
     if rc or shutil.which("ollama") is None:
-        say(f"FAILED install rc={rc}")
-        raise SystemExit(1)
+        hold(f"install rc={rc}")
 say(f"installed seconds={time.time() - t0:.1f}")
 
 # ---- serve
@@ -63,8 +114,7 @@ for _ in range(60):
     except Exception:
         time.sleep(1)
 else:
-    say("FAILED serve: ollama did not answer within 60 s")
-    raise SystemExit(1)
+    hold("serve: ollama did not answer within 60 s")
 
 # ---- metrics
 def metrics():
@@ -92,23 +142,9 @@ def metrics():
         json.dump(m, f)
     os.replace(tmp, BASE + "/metrics.json")
 
-# ---- dead-man's switch
-def delete_self(hb):
-    url = "https://colaboratory.googleapis.com/v1beta/" + hb["runtime_name"] + "?allowMissing=true"
-    headers = {"Authorization": "Bearer " + hb["token"]}
-    if hb.get("quota_project"):
-        headers["X-Goog-User-Project"] = hb["quota_project"]
-    try:
-        r = urllib.request.urlopen(urllib.request.Request(url, method="DELETE", headers=headers), timeout=30)
-        say(f"deadman DELETE status={r.status}")
-        return True
-    except Exception as e:
-        say(f"deadman DELETE failed {type(e).__name__} {getattr(e, 'code', '')}")
-        return False
-
-last_metrics, last_attempt = 0.0, 0.0
-while True:
-    time.sleep(5)
+# ---- supervise
+last_metrics = 0.0
+while True:  # metrics first, so the desktop gets the GPU's name and memory right after READY
     if proc.poll() is not None:
         say(f"ollama exited rc={proc.returncode}; restarting")
         proc = start()
@@ -119,20 +155,5 @@ while True:
             metrics()
         except Exception as e:
             say(f"metrics failed {e!r}"[:200])
-    try:
-        hb_path = BASE + "/heartbeat.json"
-        hb = json.load(open(hb_path))
-        age = now - os.path.getmtime(hb_path)
-    except Exception:
-        continue
-    limit = hb.get("deadman_seconds") or 0
-    # The token in the file is the only way to delete ourselves; with a long limit it would expire
-    # first. So act a little before it does, but never within 3 minutes of the last heartbeat.
-    left = (hb.get("token_expires_at") or 0) - os.path.getmtime(hb_path)
-    if limit and left > 0:
-        limit = min(limit, max(180, left - 120))
-    if limit and age > limit and now - last_attempt > 60:
-        last_attempt = now
-        say(f"deadman: no heartbeat for {age:.0f} s (limit {limit} s)")
-        delete_self(hb)
+    time.sleep(5)
 '''

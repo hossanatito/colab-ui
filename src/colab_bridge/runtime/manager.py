@@ -7,6 +7,7 @@ backend and the fake one used in tests.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -39,6 +40,9 @@ OLLAMA_ENV = {
     "OLLAMA_KV_CACHE_TYPE": "q8_0",
     "OLLAMA_KEEP_ALIVE": "-1",
     "OLLAMA_MAX_LOADED_MODELS": "1",
+    # One request at a time per model: each extra slot reserves another full context of VRAM, which the
+    # fit estimates don't count (a 4-slot default can push a model that "fits" onto the CPU).
+    "OLLAMA_NUM_PARALLEL": "1",
     "OLLAMA_HOST": "127.0.0.1:11434",
 }
 
@@ -71,6 +75,8 @@ class RuntimeManager:
         self.retry = retry or RetryPolicy()
         self._lock = asyncio.Lock()
         self._cancel_start = asyncio.Event()
+        self._starting: asyncio.Task[Any] | None = None
+        self._background: set[asyncio.Task[Any]] = set()  # the task inside start(), so stop() can cancel it
 
     # ------------------------------------------------------------ properties
     @property
@@ -98,19 +104,25 @@ class RuntimeManager:
             if self.handle is not None:
                 return self.handle
             self._cancel_start.clear()
+            self._starting = asyncio.current_task()
             try:  # listing GPUs is the first call to Colab, so a sign-out shows up here
                 candidates = await self._candidates(accelerator, preference)
                 self.handle = await self._provision_with_retry(candidates)
             except AuthExpired as exc:
-                self.sm.to(S.AUTH_EXPIRED, str(exc))
+                self._settle(S.AUTH_EXPIRED, str(exc))
                 raise
             except (StartCancelled, asyncio.CancelledError):
-                if self.sm.can(S.DISCONNECTED):
-                    self.sm.to(S.DISCONNECTED, "Start cancelled")
+                self._settle(S.DISCONNECTED, "Start cancelled")
                 raise
             except BackendError as exc:
-                self.sm.to(S.ERROR, str(exc))
+                self._settle(S.ERROR, str(exc))
                 raise
+            except Exception as exc:  # a bug mustn't leave the dashboard stuck on "Provisioning"
+                log.exception("Start failed")
+                self._settle(S.ERROR, f"Start failed: {exc}")
+                raise BackendError(f"Start failed: {exc}") from exc
+            finally:
+                self._starting = None
             self._persist()
             self.bus.publish("runtime.started", runtime_id=self.handle.runtime_id,
                              accelerator=self.handle.accelerator, gpu=self.handle.gpu_name)
@@ -145,7 +157,8 @@ class RuntimeManager:
         for round_no in range(self.retry.rounds):
             for accel in candidates:
                 try:
-                    return await self.backend.provision(accel, dict(OLLAMA_ENV), self._on_progress)
+                    return await self.backend.provision(accel, dict(OLLAMA_ENV), self._on_progress,
+                                                        self._persist_reserved)
                 except CapacityUnavailable as exc:
                     log.info("%s unavailable: %s", accel, exc)
                     last = exc
@@ -220,42 +233,104 @@ class RuntimeManager:
 
     # ------------------------------------------------------------ stop
     async def stop(self, reason: str = "user") -> None:
-        """Release the GPU. Always attempts the delete, even from ERROR states."""
+        """Release the GPU. Always attempts the delete, even from ERROR states.
+
+        A start still in progress is cancelled first (its runtime is deleted on the way out), so
+        Stop, sleep and shutdown don't wait out a ten-minute install behind the lock.
+        """
+        starting = self._starting
+        if starting is not None and not starting.done() and starting is not asyncio.current_task():
+            self._cancel_start.set()
+            starting.cancel()
+            await asyncio.wait([starting])
         async with self._lock:
             handle = self.handle
             if handle is None:
-                if self.sm.state not in (S.DISCONNECTED,) and self.sm.can(S.DISCONNECTED):
-                    self.sm.to(S.DISCONNECTED, reason)
+                if self.sm.state != S.DISCONNECTED:
+                    self._settle(S.DISCONNECTED, reason)
                 return
             self.sm.to(S.STOPPING, reason)
-            try:
-                await self.backend.release(handle)
-            except BackendError as exc:
-                log.error("Release of %s failed: %s", handle.runtime_id, exc)
-                self.sm.to(S.ERROR, f"Could not release runtime {handle.runtime_id}: {exc}")
+            # Shielded: if the caller is cancelled (a shutdown budget ran out), the delete still finishes
+            # and the state still ends up true, rather than "Stopping" with a live GPU.
+            await asyncio.shield(asyncio.ensure_future(self._release(handle, reason)))
+
+    async def _release(self, handle: RuntimeHandle, reason: str) -> None:
+        try:
+            await self.backend.release(handle)
+        except Exception as exc:
+            log.error("Release of %s failed: %s", handle.runtime_id, exc)
+            self.sm.to(S.ERROR, f"Could not release runtime {handle.runtime_id}: {exc}")
+            if isinstance(exc, BackendError):
                 raise
-            self.handle, self.model = None, None
-            self._clear_persisted()
-            self.sm.to(S.DISCONNECTED, f"Released ({reason})")
-            self.bus.publish("runtime.stopped", runtime_id=handle.runtime_id, reason=reason)
+            raise BackendError(f"Could not release runtime {handle.runtime_id}: {exc}") from exc
+        self.handle, self.model = None, None
+        self._clear_persisted()
+        self.sm.to(S.DISCONNECTED, f"Released ({reason})")
+        self.bus.publish("runtime.stopped", runtime_id=handle.runtime_id, reason=reason)
+
+    def _settle(self, state: RuntimeState, detail: str) -> None:
+        """Move to ``state`` from wherever a failed start left us (via Stopping if need be)."""
+        if not self.sm.can(state) and self.sm.can(S.STOPPING):
+            self.sm.to(S.STOPPING, detail)
+        if self.sm.can(state):
+            self.sm.to(state, detail)
 
     def mark_reclaimed(self, detail: str = "Colab reclaimed the runtime") -> None:
         """Called when a heartbeat finds the VM gone. Nothing left to delete."""
         if self.handle is None:
             return
-        rid = self.handle.runtime_id
+        rid, handle = self.handle.runtime_id, self.handle
         self.handle, self.model = None, None
         self._clear_persisted()
+        # Close the tunnel, and delete in case "gone" was wrong (allow-missing, so harmless if it was right).
+        with contextlib.suppress(RuntimeError):  # no running loop (tests calling this synchronously)
+            task = asyncio.get_running_loop().create_task(self._forget(handle))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
         if self.sm.can(S.RECLAIMED):
             self.sm.to(S.RECLAIMED, detail)
         self.bus.publish("runtime.reclaimed", runtime_id=rid, detail=detail)
 
+    async def _forget(self, handle: RuntimeHandle) -> None:
+        try:
+            await self.backend.release(handle)
+        except Exception as exc:
+            log.debug("Cleaning up reclaimed runtime %s: %s", handle.runtime_id, exc)
+
     # ------------------------------------------------------------ orphans
     def persisted(self) -> dict[str, Any] | None:
         try:
-            return json.loads(self.state_file.read_text(encoding="utf-8"))
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        return data if isinstance(data, dict) else None
+
+    def recorded_ids(self) -> list[str]:
+        """Every runtime the record says this app may have created and not yet seen deleted."""
+        record = self.persisted() or {}
+        ids = [record.get("runtime_id"), *(record.get("leftover") or [])]
+        return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+
+    async def release_recorded(self) -> tuple[list[str], list[str]]:
+        """At start-up: delete the runtimes a previous run recorded and left running.
+
+        Returns (released, others): ``others`` are live runtimes this app didn't create, which are
+        only reported. A record made with another backend is kept for when that backend is back.
+        """
+        record = self.persisted()
+        live = await self.find_orphans()
+        if record and record.get("backend") not in (None, self.backend.name):
+            log.warning("The runtime record is from the %s backend; it is kept until that backend is used",
+                        record.get("backend"))
+            return [], live
+        ours = self.recorded_ids()
+        released = []
+        for rid in [r for r in ours if r in live]:
+            log.warning("Releasing runtime %s left running by a previous session", rid)
+            await self.backend.release_by_id(rid)
+            released.append(rid)
+        self._clear_persisted()
+        return released, [r for r in live if r not in ours]
 
     async def find_orphans(self) -> list[str]:
         """Runtimes the account holds that this process is not managing.
@@ -284,8 +359,18 @@ class RuntimeManager:
 
     def _persist(self) -> None:
         assert self.handle is not None
-        data = {"runtime_id": self.handle.runtime_id, "accelerator": self.handle.accelerator,
-                "backend": self.backend.name, "started_at": time.time()}
+        self._write_record(self.handle.runtime_id, accelerator=self.handle.accelerator, phase="running")
+
+    def _persist_reserved(self, runtime_id: str) -> None:
+        """Called by the backend just before it asks for ``runtime_id``."""
+        self._write_record(runtime_id, phase="provisioning")
+
+    def _write_record(self, runtime_id: str, **extra: Any) -> None:
+        # Earlier IDs from this start (a timed-out create, a capacity retry) stay listed until a
+        # later start-up sees them gone: a delete that failed quietly must not be forgotten.
+        leftover = [r for r in self.recorded_ids() if r != runtime_id][-20:]
+        data = {"runtime_id": runtime_id, "backend": self.backend.name, "started_at": time.time(),
+                "leftover": leftover, **extra}
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(self.state_file)

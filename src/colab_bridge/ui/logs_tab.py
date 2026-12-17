@@ -37,7 +37,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.api_url = gr.Textbox(label="Ollama URL", value=url, interactive=False, buttons=["copy"])
             ui.api_v1 = gr.Textbox(label="OpenAI-compatible URL", value=f"{url}/v1", interactive=False,
                                    buttons=["copy"])
-            ui.api_key = gr.Textbox(label="API key", value=ctrl.api_key, type="password", interactive=False,
+            # Filled on page load, never in the page's built-in config (which /config serves to anyone).
+            ui.api_key = gr.Textbox(label="API key", value="", type="password", interactive=False,
                                     buttons=["copy"], visible=s.require_api_key)
             with gr.Row():
                 ui.show_key = gr.Checkbox(label="Show key", value=False, visible=s.require_api_key)
@@ -54,8 +55,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             gr.HTML('<p class="cb-h">Connect an app</p><p class="cb-sub">Settings to paste, filled in with your '
                     "address, key and model.</p>")
             ui.snippet_client = gr.Dropdown(label="App", choices=views.CLIENTS, value=views.CLIENTS[0])
-            code, lang = views.client_snippet(views.CLIENTS[0], url, ctrl.api_key if s.require_api_key else None,
-                                              s.default_model)
+            code, lang = views.client_snippet(views.CLIENTS[0], url, "<filled in when the page loads>"
+                                              if s.require_api_key else None, s.default_model)
             ui.snippet = gr.Code(value=code, language=lang, interactive=False, show_label=False)
     with gr.Column(elem_classes="cb-panel"):
         with gr.Row(equal_height=True):
@@ -105,7 +106,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         vis = gr.update(visible=bool(on))
         return vis, vis, vis
 
-    ui.require_key.change(require_key, ui.require_key, [ui.api_key, ui.show_key, ui.rotate_key]).then(
+    ui.require_key.input(require_key, ui.require_key, [ui.api_key, ui.show_key, ui.rotate_key]).then(
+        snippet, [ui.snippet_client, ui.model], ui.snippet)
+
+    def current_access() -> tuple[Any, ...]:
+        s = ctrl.settings
+        vis = gr.update(visible=s.require_api_key)
+        return (gr.update(value=ctrl.api_key, visible=s.require_api_key), vis, vis, s.require_api_key,
+                ", ".join(s.allowed_origins))
+
+    ui.demo.load(current_access, None, [ui.api_key, ui.show_key, ui.rotate_key, ui.require_key, ui.origins]).then(
         snippet, [ui.snippet_client, ui.model], ui.snippet)
 
     def save_origins(text: str) -> None:

@@ -296,3 +296,64 @@ async def test_runtime_reclaimed_mid_session_gives_503_then_rewakes(proxied):
     body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "x"}], "stream": False}
     r = await client.post("/api/chat", json=body)
     assert r.status_code == 200 and ctrl.runtime.ready
+
+
+async def raw_post(url: str, path: str, key: str) -> int:
+    """Send ``path`` byte for byte (httpx would clean up "//" and "..")."""
+    host, port = url.removeprefix("http://").split(":")
+    reader, writer = await asyncio.open_connection(host, int(port))
+    body = b'{"model": "qwen3:8b", "messages": []}'
+    writer.write(f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {key}\r\n"
+                 f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                 .encode() + body)
+    await writer.drain()
+    status = int((await reader.readline()).split()[1])
+    writer.close()
+    return status
+
+
+@pytest.mark.parametrize("path", ["//x/api/chat", "/api/chat%3Fx", "/api/../api/chat", "/api/chat%00"])
+async def test_ambiguous_paths_are_refused(proxied, path):
+    """What is checked and classified must be exactly what is forwarded."""
+    ctrl, srv, client = await proxied()
+    assert await raw_post(srv.url, path, ctrl.api_key) == 400
+    assert ctrl.runtime.handle is None  # nothing woke
+
+
+async def test_a_get_never_wakes_the_gpu(proxied):
+    """An <img src=.../api/chat> or a link from any page must not start a paid GPU."""
+    ctrl, srv, client = await proxied(require_api_key=False)
+    r = await client.get("/api/chat")
+    assert r.status_code == 503 and ctrl.runtime.handle is None
+
+
+async def test_cross_site_request_without_origin_is_refused(proxied):
+    ctrl, srv, client = await proxied(require_api_key=False)
+    r = await client.post("/api/chat", headers={"Sec-Fetch-Site": "cross-site"}, json={"model": "qwen3:8b"})
+    assert r.status_code == 403 and ctrl.runtime.handle is None
+    r = await client.get("/api/tags", headers={"Sec-Fetch-Site": "none"})  # typed in the address bar
+    assert r.status_code == 200
+
+
+async def test_the_banner_path_is_open_only_for_reads(proxied):
+    ctrl, srv, client = await proxied()
+    async with httpx.AsyncClient(base_url=srv.url) as anon:
+        assert (await anon.post("/", content=b"x")).status_code == 401
+
+
+async def test_preflight_echoes_requested_headers_for_allowed_origins(proxied):
+    ctrl, srv, client = await proxied(allowed_origins=["http://localhost:3000"])
+    r = await client.options("/v1/chat/completions", headers={
+        "Origin": "http://localhost:3000", "Access-Control-Request-Headers": "authorization, x-stainless-os"})
+    assert r.headers["access-control-allow-headers"] == "authorization, x-stainless-os"
+
+
+async def test_a_tap_failure_does_not_break_the_stream(proxied, monkeypatch):
+    ctrl, srv, client = await proxied()
+    await ctrl.start_runtime()
+
+    def boom(self, chunk, now):
+        raise ValueError("parser bug")
+    monkeypatch.setattr(proxy_server.StreamTap, "feed", boom)
+    r = await client.post("/api/chat", json={"model": "qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200 and ndjson(r.text)[-1]["done"]

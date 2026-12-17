@@ -5,6 +5,8 @@ file store, a detached job that writes a log, and a tunnel that ends at an Ollam
 fake one). The real thing is checked on Windows with spikes/colab_spike.py and Phase 5 acceptance.
 """
 
+import asyncio
+import itertools
 import json
 import time
 
@@ -12,6 +14,7 @@ import httpx
 import pytest
 
 from colab_bridge.auth.credentials import NarrowToken
+from colab_bridge.backends import colab as colab_mod
 from colab_bridge.backends.base import AuthExpired, BackendError, CapacityUnavailable, RuntimeGone
 from colab_bridge.backends.colab import AGENT_EXIT, AGENT_LOG, REL_DIR, ColabBackend, _classify, _seconds_left
 from colab_bridge.backends.fake_ollama import FakeOllama, FakeOllamaServer
@@ -85,11 +88,11 @@ class FakeColab:
                 ("NONE", "VARIANT_CPU", "SHAPE_STANDARD", True), ("V6E1", "VARIANT_TPU", "SHAPE_STANDARD", True)]
         return [{"accelerator": a, "variant": v, "shape": s, "eligible": e} for a, v, s, e in rows]
 
-    async def start(self, hw, timeout=180):  # noqa: ASYNC109 (fastcolab's signature)
+    async def start(self, hw, runtime_id=None, timeout=180):  # noqa: ASYNC109 (fastcolab's signature)
         self.started.append((hw, timeout))
         if self.start_error:
             raise self.start_error
-        rt = FakeRuntime(self, f"rt-{len(self.started)}", self.agent_log, self.metrics)
+        rt = FakeRuntime(self, runtime_id or f"rt-{len(self.started)}", self.agent_log, self.metrics)
         self.live[rt.id] = rt
         return rt
 
@@ -152,6 +155,12 @@ class FakeCreds:
 
     def forget(self):
         pass
+
+
+@pytest.fixture(autouse=True)
+def predictable_runtime_ids(monkeypatch):
+    ids = (f"rt-{i}" for i in itertools.count(1))
+    monkeypatch.setattr(colab_mod, "new_runtime_id", lambda: next(ids))
 
 
 async def no_sleep(_):
@@ -240,8 +249,8 @@ async def test_launch_dropped_after_start_is_not_repeated():
     backend, _ = make(colab)
     orig = colab.start
 
-    async def start(hw, timeout=180):  # noqa: ASYNC109
-        rt = await orig(hw, timeout)
+    async def start(hw, **kw):
+        rt = await orig(hw, **kw)
         rt.fail_launch_after_start = True
         return rt
 
@@ -256,8 +265,8 @@ async def test_uploads_retry_timeouts():
     backend, _ = make(colab)
     orig = colab.start
 
-    async def start(hw, timeout=180):  # noqa: ASYNC109
-        rt = await orig(hw, timeout)
+    async def start(hw, **kw):
+        rt = await orig(hw, **kw)
         rt.fail_uploads = 2
         return rt
 
@@ -285,7 +294,7 @@ async def test_start_errors_are_classified(error, kind):
     with pytest.raises(kind) as info:
         await provision(backend)
     assert type(info.value) is kind
-    assert colab.deleted == []  # nothing was assigned, nothing to delete
+    assert colab.deleted == ["rt-1"]  # the create may have gone through anyway: delete by the name we chose
 
 
 async def test_signed_out_raises_auth_expired_without_calling_colab():
@@ -453,3 +462,60 @@ async def test_forget_sign_in_rebuilds_the_client():
     backend.forget_sign_in()
     await backend.accelerators()
     assert len(built) == 2
+
+
+async def test_cancel_during_create_still_deletes_the_named_runtime():
+    """A stop or app exit while Colab is still creating the VM must not leave a paid runtime behind."""
+    colab = FakeColab()
+    backend, _ = make(colab)
+    gate = asyncio.Event()
+    orig = colab.start
+
+    async def slow_start(hw, **kw):
+        await gate.wait()
+        return await orig(hw, **kw)
+
+    colab.start = slow_start
+    reserved = []
+    task = asyncio.create_task(backend.provision("L4", dict(OLLAMA_ENV), lambda *_: None, reserved.append))
+    await asyncio.sleep(0)
+    assert reserved == ["rt-1"]  # recorded before the create was even sent
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert colab.deleted == ["rt-1"]
+
+
+async def test_heartbeat_is_rewritten_during_a_slow_install(monkeypatch):
+    monkeypatch.setattr(colab_mod, "INSTALL_HEARTBEAT_S", 0)
+    colab = FakeColab(agent_log="AGENT installing\n")
+    backend, _ = make(colab)
+    polls = 0
+    orig = colab.start
+
+    async def start(hw, **kw):
+        rt = await orig(hw, **kw)
+        orig_download = rt.download
+
+        async def download(path):
+            nonlocal polls
+            if path == AGENT_LOG:
+                polls += 1
+                if polls > 3:
+                    rt.files[AGENT_LOG] = READY_LOG.encode()
+            return await orig_download(path)
+        rt.download = download
+        return rt
+
+    colab.start = start
+    writes = []
+    orig_hb = backend._write_heartbeat
+
+    async def hb(rt):
+        writes.append(time.time())
+        await orig_hb(rt)
+    backend._write_heartbeat = hb
+    handle, _ = await provision(backend)
+    assert len(writes) >= 3  # the first one, then one per slow poll
+    await backend.release(handle)

@@ -48,10 +48,11 @@ class ColabCredentials:
         """Valid credentials (refreshed when needed), carrying the quota project."""
         async with self._lock:
             if self._creds is None:
-                self._creds, self.quota_project = await asyncio.to_thread(self._loader)
-                if not self.quota_project:
+                creds, quota = await asyncio.to_thread(self._loader)
+                if not quota:  # checked before caching, so it's checked again on every call until fixed
                     raise AuthExpired("No quota project is set for the Google sign-in. Finish the Setup tab's "
                                       "'Bill API calls to the project' step.")
+                self._creds, self.quota_project = creds, quota
             if not self._creds.valid:
                 await asyncio.to_thread(_refresh, self._creds)
             return self._creds
