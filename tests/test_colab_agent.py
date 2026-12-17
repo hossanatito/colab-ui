@@ -99,3 +99,38 @@ def test_agent_starts_ollama_writes_metrics_and_fires_the_deadman(tmp_path):
     assert headers["Authorization"] == "Bearer secret-token"
     assert headers["X-Goog-User-Project"] == "gc-labs-test"
     assert "secret-token" not in out  # never printed
+
+
+def test_switch_still_fires_when_ollama_never_starts(tmp_path):
+    """A failed start must not end the agent: the VM has to keep its dead-man's switch."""
+    base, bin_dir = tmp_path / "gc_labs", tmp_path / "bin"
+    base.mkdir()
+    bin_dir.mkdir()
+    broken = bin_dir / "ollama"
+    broken.write_text("#!/bin/sh\nexit 3\n")
+    broken.chmod(broken.stat().st_mode | stat.S_IEXEC)
+    api = HTTPServer(("127.0.0.1", 0), Recorder)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    Recorder.calls = []
+    (base / "config.json").write_text("{}")
+    (base / "heartbeat.json").write_text(json.dumps({
+        "deadman_seconds": 1, "token": "t", "token_expires_at": time.time() + 3600,
+        "runtime_name": "runtimes/rt-7"}))
+    script = (AGENT.replace(REMOTE_DIR, str(base))
+              .replace("range(60)", "range(2)")  # don't wait a minute for the broken ollama
+              .replace("https://colaboratory.googleapis.com/v1beta/", f"http://127.0.0.1:{api.server_port}/v1beta/"))
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", NO_PROXY="127.0.0.1",
+               no_proxy="127.0.0.1")
+    proc = subprocess.Popen([sys.executable, "-c", script], cwd=tmp_path, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        deadline = time.time() + 40
+        while time.time() < deadline and not Recorder.calls:
+            time.sleep(0.5)
+        assert proc.poll() is None  # still alive, still guarding
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out = proc.communicate(timeout=10)[0]
+        api.shutdown()
+    assert "AGENT FAILED serve" in out
+    assert Recorder.calls and Recorder.calls[0][1] == "/v1beta/runtimes/rt-7?allowMissing=true", out

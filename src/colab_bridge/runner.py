@@ -27,22 +27,20 @@ log = logging.getLogger(__name__)
 async def release_crashed_runtime(ctrl: AppController) -> None:
     """A runtime recorded by a previous run that didn't shut down cleanly is ours: release it.
 
-    Other runtimes on the account (e.g. a notebook open in the browser) are only reported.
+    Other runtimes on the account (e.g. a notebook open in the browser) are only reported. A
+    failure here (offline, signed out) never stops the app from starting: the record stays on
+    disk for the next start, and the VM's dead-man's switch is the backstop meanwhile.
     """
-    record = ctrl.runtime.persisted()
     try:
-        live = await ctrl.runtime.find_orphans()
+        _released, others = await ctrl.runtime.release_recorded()
     except Exception as exc:
-        log.warning("Could not list existing runtimes: %s", exc)
+        log.warning("Could not check for runtimes left by a previous session: %s", exc)
+        if ctrl.runtime.recorded_ids():
+            ctrl.bus.publish("toast", level="warning",
+                             text="A GPU runtime from the last session may still be running and couldn't be "
+                                  "checked. It will be released at the next start, or shuts itself down.")
         return
-    if record and record.get("runtime_id") in live:
-        rid = record["runtime_id"]
-        log.warning("Releasing runtime %s left running by a previous session", rid)
-        await ctrl.runtime.release_orphans([rid])
-        live.remove(rid)
-    elif record:
-        ctrl.runtime.forget_persisted()  # already gone; just drop the stale record
-    for rid in live:
+    for rid in others:
         log.warning("Another runtime is active on this account (%s). It is still using compute units; "
                     "it was not started by this app, so it is left alone.", rid)
 
@@ -106,9 +104,9 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
               f"{'on' if settings.auto_start_on_request else 'off'}; idle timeout "
               f"{settings.idle_timeout_minutes or 'off'} min.  Ctrl+C releases the GPU and exits.")
         if start_gpu:
-            try:
-                await ctrl.start_runtime()
-            except BackendError as exc:  # signed out, no GPU free...: report it and keep serving
+            try:  # in the background, so Stop / sleep / Ctrl+C can cancel it like a dashboard start
+                ctrl.launch_start()
+            except BackendError as exc:  # over budget: report it and keep serving
                 print(f"GPU:        not started: {exc}")
         await stop.wait()
     finally:

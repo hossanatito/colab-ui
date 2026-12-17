@@ -22,6 +22,7 @@ import httpx
 from ..runtime.state import RuntimeState
 
 ProgressCallback = Callable[[RuntimeState, str], Awaitable[None] | None]
+ReservedCallback = Callable[[str], None]
 
 
 async def call_progress(cb: ProgressCallback, state: RuntimeState, detail: str) -> None:
@@ -100,11 +101,13 @@ class Backend(Protocol):
         ...
 
     async def provision(self, accelerator: str, ollama_env: dict[str, str],
-                        on_progress: ProgressCallback) -> RuntimeHandle:
+                        on_progress: ProgressCallback, on_reserved: ReservedCallback | None = None) -> RuntimeHandle:
         """Create the VM, install and start Ollama, and return when ``/api/version`` answers.
 
         Reports PROVISIONING then INSTALLING through ``on_progress``. Raises
-        :class:`CapacityUnavailable` if the tier is full.
+        :class:`CapacityUnavailable` if the tier is full. A backend that names the VM before
+        asking for it passes that ID to ``on_reserved`` first, so a crash or cancel mid-create
+        still leaves a record of what to delete.
         """
         ...
 

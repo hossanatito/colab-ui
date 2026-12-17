@@ -262,10 +262,10 @@ class AppController:
         self._start_task = asyncio.get_running_loop().create_task(run(), name="ui-start")
 
     async def stop_runtime(self, reason: str = "user") -> None:
-        had_runtime = self.runtime.handle is not None
         await self.runtime.stop(reason)
-        if had_runtime:
-            self.budget.on_ended(reason)
+        if self.runtime.handle is None:  # released, or a start cancelled before it got a GPU
+            if self.budget.started_at is not None:
+                self.budget.on_ended(reason)
             self.metrics = None
 
     async def aclose(self) -> None:

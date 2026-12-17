@@ -16,6 +16,7 @@ from .base import (
     CapacityUnavailable,
     GpuMetrics,
     ProgressCallback,
+    ReservedCallback,
     RuntimeGone,
     RuntimeHandle,
     call_progress,
@@ -63,7 +64,7 @@ class FakeBackend:
         return [AcceleratorOption(a, eligible=a in self.eligible) for a in FAKE_GPUS]
 
     async def provision(self, accelerator: str, ollama_env: dict[str, str],
-                        on_progress: ProgressCallback) -> RuntimeHandle:
+                        on_progress: ProgressCallback, on_reserved: ReservedCallback | None = None) -> RuntimeHandle:
         if not self.auth_ok:
             raise AuthExpired("fake: signed out")
         self.provision_attempts.append(accelerator)
@@ -73,11 +74,13 @@ class FakeBackend:
         if self.full_tiers.get(accelerator, 0) > 0:
             self.full_tiers[accelerator] -= 1
             raise CapacityUnavailable(f"No {accelerator} machines available right now")
+        runtime_id = f"fake-{next(self._ids)}"
+        if on_reserved is not None:
+            on_reserved(runtime_id)
         await asyncio.sleep(self.delay)
         await call_progress(on_progress, RuntimeState.INSTALLING, "Starting Ollama")
         server = FakeOllamaServer(FakeOllama(self.token_delay, list(self.preinstalled)))
         await server.start()
-        runtime_id = f"fake-{next(self._ids)}"
         self._servers[runtime_id] = server
         name, vram, burn = FAKE_GPUS[accelerator]
         self._started[runtime_id] = (time.time(), burn)

@@ -13,6 +13,7 @@ from .base import (
     Balance,
     GpuMetrics,
     ProgressCallback,
+    ReservedCallback,
     RuntimeHandle,
     call_progress,
 )
@@ -29,7 +30,7 @@ class LocalOllamaBackend:
         return [AcceleratorOption("LOCAL", variant="LOCAL")]
 
     async def provision(self, accelerator: str, ollama_env: dict[str, str],
-                        on_progress: ProgressCallback) -> RuntimeHandle:
+                        on_progress: ProgressCallback, on_reserved: ReservedCallback | None = None) -> RuntimeHandle:
         await call_progress(on_progress, RuntimeState.PROVISIONING, "Connecting to local Ollama")
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=5) as client:
