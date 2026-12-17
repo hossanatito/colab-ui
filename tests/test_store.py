@@ -94,3 +94,59 @@ def test_reopen_keeps_data(tmp_path):
     s.create_thread("persist me")
     s.close()
     assert store(tmp_path).list_threads()[0].title == "persist me"
+
+
+def test_reads_stay_consistent_while_other_threads_write(tmp_path):
+    """Gradio reads from worker threads while the proxy writes on the event loop (one shared connection)."""
+    import threading
+    import time
+
+    s = HistoryStore(str(tmp_path / "h.db"))
+    t0 = s.create_thread("seed")
+    for i in range(30):
+        s.add_message(t0, "user", f"hello {i}")
+    stop = time.time() + 1.5
+    problems: list[str] = []
+
+    def reader():
+        while time.time() < stop:
+            try:
+                ms = s.messages(t0)
+                if len(ms) != 30 or any(m.thread_id != t0 for m in ms):
+                    problems.append("wrong rows")
+                s.list_threads()
+            except Exception as exc:  # noqa: BLE001 - any error is the failure we're looking for
+                problems.append(repr(exc))
+
+    def writer():
+        while time.time() < stop:
+            t = s.record_external_turn("x", "m", [{"role": "user", "content": "q"}], "r")
+            s.log_request(method="POST", path="/x")
+            s.delete_thread(t)
+
+    threads = [threading.Thread(target=reader) for _ in range(3)] + [threading.Thread(target=writer) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert problems == []
+
+
+def test_same_opening_from_two_apps_stays_in_two_threads(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    a = s.record_external_turn("VS Code", "m", [{"role": "user", "content": "hi"}], "Hello!")
+    b = s.record_external_turn("curl", "m", [{"role": "user", "content": "hi"}], "Hello!")
+    turn2 = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello!"}]
+    assert s.record_external_turn("VS Code", "m", [*turn2, {"role": "user", "content": "A?"}], "a") == a
+    assert s.record_external_turn("curl", "m", [*turn2, {"role": "user", "content": "B?"}], "b") == b
+
+
+def test_changing_system_prompt_keeps_one_thread(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    t = s.record_external_turn("Continue", "m", [{"role": "system", "content": "Time 10:00"},
+                                                 {"role": "user", "content": "q1"}], "a1")
+    again = s.record_external_turn("Continue", "m", [{"role": "system", "content": "Time 10:01"},
+                                                     {"role": "user", "content": "q1"},
+                                                     {"role": "assistant", "content": "a1"},
+                                                     {"role": "user", "content": "q2"}], "a2")
+    assert again == t and [m.content for m in s.messages(t)] == ["Time 10:00", "q1", "a1", "q2", "a2"]
