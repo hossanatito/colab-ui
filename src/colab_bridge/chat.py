@@ -255,12 +255,12 @@ async def model_thinking_options(ctrl: AppController, model: str | None) -> list
         return []
     entry = ctrl.catalog.model(model)
     caps: tuple[str, ...] | list[str] | None = entry.capabilities if entry and entry.capabilities else None
-    if caps is None and ctrl.runtime.ready:
+    if ctrl.runtime.ready:  # the model on the GPU is the truth (the catalog can be out of date)
         try:
             async with ctrl.runtime.client(timeout=httpx.Timeout(5.0)) as client:  # type: ignore[arg-type]
                 r = await client.post("/api/show", json={"model": model})
-            if r.status_code == 200:
-                caps = r.json().get("capabilities")
+            if r.status_code == 200 and isinstance(r.json().get("capabilities"), list):
+                caps = r.json()["capabilities"]
         except (httpx.HTTPError, RuntimeGone, ValueError) as exc:
             log.debug("Couldn't read %s's capabilities: %s", model, exc)
     return thinking_options(model, caps)

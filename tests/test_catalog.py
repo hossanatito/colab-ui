@@ -11,3 +11,12 @@ def test_gpus_are_graded_by_strength():
     assert cat.gpu("L4").grade_label == "Standard" and cat.gpu("A100").grade_label == "Strong"
     assert cat.gpu("A100").variant_for("NVIDIA A100-SXM4-80GB").grade_label == "Very strong"
     assert cat.gpu("H100").grade_label == "Maximum" and cat.gpu("T4").grade_label == "Basic"
+
+
+def test_model_lookup_ignores_case_and_latest():
+    from colab_bridge.catalog.catalog import default_catalog
+
+    cat = default_catalog()
+    tag = next(m.tag for m in cat.models if ":" in m.tag)
+    assert cat.model(tag.upper()) is cat.model(tag)
+    assert cat.model(f"  {tag} ") is cat.model(tag)

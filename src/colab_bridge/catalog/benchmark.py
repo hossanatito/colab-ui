@@ -54,11 +54,14 @@ async def speed_test(ctrl: AppController, model: str, *, seconds: float = 10.0,
                 async for line in r.aiter_lines():
                     if not line.strip():
                         continue
-                    part = json.loads(line)
+                    try:
+                        part = json.loads(line)
+                    except ValueError:
+                        continue
                     if part.get("error"):
                         raise BackendError(f"Speed test failed: {part['error']}")
                     now = time.perf_counter()
-                    if part.get("response"):
+                    if part.get("response") or part.get("thinking"):  # a thinking model's tokens count too
                         pieces += 1
                         first = first or now
                         last = now

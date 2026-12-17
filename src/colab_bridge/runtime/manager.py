@@ -40,6 +40,9 @@ OLLAMA_ENV = {
     "OLLAMA_KV_CACHE_TYPE": "q8_0",
     "OLLAMA_KEEP_ALIVE": "-1",
     "OLLAMA_MAX_LOADED_MODELS": "1",
+    # One request at a time per model: each extra slot reserves another full context of VRAM, which the
+    # fit estimates don't count (a 4-slot default can push a model that "fits" onto the CPU).
+    "OLLAMA_NUM_PARALLEL": "1",
     "OLLAMA_HOST": "127.0.0.1:11434",
 }
 

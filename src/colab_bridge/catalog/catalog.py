@@ -129,10 +129,11 @@ class Catalog:
     _by_tag: dict[str, CatalogModel] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
-        self._by_tag = {m.tag: m for m in self.models}
+        self._by_tag = {_tag_key(m.tag): m for m in self.models}
 
     def model(self, tag: str) -> CatalogModel | None:
-        return self._by_tag.get(tag)
+        """``Qwen3:8B``, ``qwen3:8b`` and (for a ``:latest`` entry) ``qwen3`` all find the same model."""
+        return self._by_tag.get(_tag_key(tag))
 
     def gpu(self, accelerator: str) -> GpuTier | None:
         return self.gpus.get(accelerator.upper())
@@ -202,3 +203,9 @@ def _model_from_json(m: dict[str, Any]) -> CatalogModel:
 @cache
 def default_catalog() -> Catalog:
     return Catalog.load()
+
+
+def _tag_key(tag: str) -> str:
+    """How Ollama compares names: case-insensitive, and no tag means ``:latest``."""
+    tag = (tag or "").strip().lower()
+    return tag if ":" in tag.rsplit("/", 1)[-1] else f"{tag}:latest"

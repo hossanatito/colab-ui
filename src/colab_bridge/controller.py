@@ -223,6 +223,10 @@ class AppController:
 
     async def start(self) -> None:
         """App start-up: background protections, and the first balance read."""
+        try:
+            self.store.prune_requests()  # the request log keeps the latest 10,000 calls
+        except Exception as exc:
+            log.warning("Couldn't trim the request log: %s", exc)
         self.guardians.start()
 
     async def start_runtime(self, accelerator: str | None = None, model: str | None = None) -> None:
