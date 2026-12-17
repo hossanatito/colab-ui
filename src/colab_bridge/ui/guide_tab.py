@@ -100,17 +100,21 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.guide_load.click(use_selected, ui.guide_selected, [ui.model, ui.tabs, ui.nav]).then(
         ui.load_model_fn, ui.model, ui.pull_status)
 
-    async def run_speed(tag: str | None, model: str):
-        tag = tag or model
+    async def run_speed(model: str):
+        """Tests the model loaded on the GPU, not the table's selection (which may not be downloaded)."""
         if not ctrl.runtime.ready:
             raise gr.Error("Start the GPU and load the model first.")
-        yield f"Testing **{tag}** for 10 seconds..."
+        loaded = ctrl.metrics.loaded_models if ctrl.metrics else ()  # what Ollama has in memory now
+        tag = (loaded[0] if loaded else None) or ctrl.runtime.model or (model or "").strip() \
+            or ctrl.settings.default_model
+        shown = views.safe_md(tag)
+        yield f"Testing **{shown}** for 10 seconds..."
         try:
             result = await speed_test(ctrl, tag)
         except BackendError as exc:
-            yield f"⚠ {exc}"
+            yield f"⚠ {views.safe_md(str(exc))}"
             return
-        yield result.summary()
+        yield views.safe_md(result.summary())
 
-    ui.guide_speed.click(run_speed, [ui.guide_selected, ui.model], ui.guide_speed_md).then(
+    ui.guide_speed.click(run_speed, ui.model, ui.guide_speed_md).then(
         refresh_cards, None, [ui.guide_cards, ui.guide_speeds])
