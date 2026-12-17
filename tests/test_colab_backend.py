@@ -81,6 +81,7 @@ class FakeColab:
         self.live: dict[str, FakeRuntime] = {}
         self.deleted: list[str] = []
         self.started: list[tuple[str, float]] = []
+        self.high_mem: list[bool] = []
 
     async def specs(self, eligible_only=True):
         rows = [("T4", "VARIANT_GPU", "SHAPE_STANDARD", True), ("T4", "VARIANT_GPU", "SHAPE_HIGHMEM", True),
@@ -88,8 +89,9 @@ class FakeColab:
                 ("NONE", "VARIANT_CPU", "SHAPE_STANDARD", True), ("V6E1", "VARIANT_TPU", "SHAPE_STANDARD", True)]
         return [{"accelerator": a, "variant": v, "shape": s, "eligible": e} for a, v, s, e in rows]
 
-    async def start(self, hw, runtime_id=None, timeout=180):  # noqa: ASYNC109 (fastcolab's signature)
+    async def start(self, hw, high_mem=True, runtime_id=None, timeout=180):  # noqa: ASYNC109 (fastcolab's)
         self.started.append((hw, timeout))
+        self.high_mem.append(high_mem)
         if self.start_error:
             raise self.start_error
         rt = FakeRuntime(self, runtime_id or f"rt-{len(self.started)}", self.agent_log, self.metrics)
@@ -519,3 +521,20 @@ async def test_heartbeat_is_rewritten_during_a_slow_install(monkeypatch):
     handle, _ = await provision(backend)
     assert len(writes) >= 3  # the first one, then one per slow poll
     await backend.release(handle)
+
+
+@pytest.mark.parametrize("setting, expected", [(False, False), (True, True)])
+async def test_t4_machine_follows_the_high_ram_setting(setting, expected):
+    backend, colab = make(high_ram=setting)
+    await backend.accelerators()  # the account offers T4 as standard and high-RAM
+    handle, _ = await provision(backend, "T4")
+    assert colab.high_mem == [expected]
+    await backend.release(handle)
+
+
+def test_a_plan_with_one_machine_shape_gets_that_shape():
+    backend, _ = make(high_ram=False)
+    backend._shapes = {"A100": {"SHAPE_HIGHMEM"}, "L4": {"SHAPE_STANDARD"}}
+    assert backend._high_mem("A100") is True  # the only A100 this plan offers
+    backend.settings.high_ram = True
+    assert backend._high_mem("L4") is False

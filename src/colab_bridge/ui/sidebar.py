@@ -54,6 +54,9 @@ def build_protections(ctrl: AppController, ui: SimpleNamespace) -> None:
     s = ctrl.settings
     ui.auto_start = gr.Checkbox(label="Start the GPU when an app sends a request", value=s.auto_start_on_request)
     ui.stop_on_sleep = gr.Checkbox(label="Stop the GPU when this PC sleeps", value=s.stop_on_sleep)
+    ui.high_ram = gr.Checkbox(label="Use high-RAM machines (T4, A100)", value=s.high_ram,
+                              info="More system memory for a few more units an hour. Helps only with models "
+                                   "too big for the GPU. Applies from the next start.")
     ui.idle = gr.Radio(label="Stop when idle for", choices=IDLE_CHOICES, value=s.idle_timeout_minutes
                        if s.idle_timeout_minutes in (15, 30, 60, 0) else 30, elem_classes="cb-seg")
     with gr.Row():
@@ -168,6 +171,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.auto_start.input(saver("auto_start_on_request", bool), ui.auto_start, ui.settings_msg)
     ui.idle.input(saver("idle_timeout_minutes", int), ui.idle, ui.settings_msg)
     ui.stop_on_sleep.input(saver("stop_on_sleep", bool), ui.stop_on_sleep, ui.settings_msg)
+    ui.high_ram.input(saver("high_ram", bool), ui.high_ram, ui.settings_msg)
     ui.cap.input(saver("session_unit_cap", lambda v: float(v) if v else None), ui.cap, ui.settings_msg)
     ui.floor.input(saver("min_balance_units", lambda v: float(v or 0)), ui.floor, ui.settings_msg)
 
@@ -175,9 +179,10 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         """Built once at server start: re-read on every page load, so a reload shows what's saved."""
         s = ctrl.settings
         idle = s.idle_timeout_minutes if s.idle_timeout_minutes in (15, 30, 60, 0) else 30
-        return s.auto_start_on_request, s.stop_on_sleep, idle, s.session_unit_cap, s.min_balance_units
+        return s.auto_start_on_request, s.stop_on_sleep, s.high_ram, idle, s.session_unit_cap, s.min_balance_units
 
-    ui.demo.load(current_protections, None, [ui.auto_start, ui.stop_on_sleep, ui.idle, ui.cap, ui.floor])
+    ui.demo.load(current_protections, None,
+                 [ui.auto_start, ui.stop_on_sleep, ui.high_ram, ui.idle, ui.cap, ui.floor])
 
 
 def button_states(ctrl: AppController) -> tuple[Any, Any, Any, Any, Any]:

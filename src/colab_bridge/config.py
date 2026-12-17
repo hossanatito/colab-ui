@@ -98,6 +98,9 @@ class Settings(BaseModel):
     accelerator: str = "auto"  # "auto" or an accelerator name from runtimespecs.list ("L4", "G4", ...)
     auto_preference: list[str] = Field(default_factory=lambda: ["L4", "G4", "A100", "H100", "T4"])
     default_model: str = "qwen3.6:27b"
+    # T4 and A100 come as a standard or a high-RAM machine (more system memory, a few more units an hour).
+    # Off: standard. Only matters for models too big for the GPU, whose overflow runs from system memory.
+    high_ram: bool = False
     local_ollama_url: str = "http://127.0.0.1:11434"
 
     # --- Compute-unit protection ---

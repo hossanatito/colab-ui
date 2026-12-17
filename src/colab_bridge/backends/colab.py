@@ -78,6 +78,7 @@ class ColabBackend:
         self._colab: Any = None
         self._colab_lock = asyncio.Lock()
         self._tunnels: list[Any] = []
+        self._shapes: dict[str, set[str]] = {}  # accelerator -> machine shapes this account may use
 
     # ------------------------------------------------------------------ client
     async def colab(self) -> Any:
@@ -115,6 +116,8 @@ class ColabBackend:
             if not accel or variant != "VARIANT_GPU":  # CPU and TPUs can't run Ollama usefully
                 continue
             eligible = bool(s.get("eligible"))
+            if eligible:
+                self._shapes.setdefault(accel, set()).add(s.get("shape") or "SHAPE_STANDARD")
             known = by_accel.get(accel)
             if known is None or (eligible and not known.eligible):
                 by_accel[accel] = AcceleratorOption(accel, variant=variant,
@@ -137,7 +140,8 @@ class ColabBackend:
         if on_reserved is not None:
             on_reserved(runtime_id)
         try:
-            rt = await colab.start(accelerator.lower(), runtime_id=runtime_id, timeout=PROVISION_TIMEOUT_S)
+            rt = await colab.start(accelerator.lower(), high_mem=self._high_mem(accelerator), runtime_id=runtime_id,
+                                   timeout=PROVISION_TIMEOUT_S)
         except BaseException as exc:
             await self._delete_quietly(runtime_id)
             if not isinstance(exc, Exception):
@@ -153,6 +157,15 @@ class ColabBackend:
             if isinstance(exc, (BackendError, asyncio.CancelledError)) or not isinstance(exc, Exception):
                 raise
             raise _classify(exc, "Setting up the runtime") from exc
+
+    def _high_mem(self, accelerator: str) -> bool:
+        """The high-RAM machine if the setting asks for it, unless the plan offers only one of the two."""
+        shapes = self._shapes.get(accelerator, set())
+        if shapes == {"SHAPE_HIGHMEM"}:
+            return True
+        if shapes == {"SHAPE_STANDARD"}:
+            return False
+        return bool(getattr(self.settings, "high_ram", False))
 
     async def _set_up(self, rt: Any, accelerator: str, env: dict[str, str],
                       on_progress: ProgressCallback) -> RuntimeHandle:
