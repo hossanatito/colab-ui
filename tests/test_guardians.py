@@ -173,3 +173,25 @@ def test_a_stalled_request_stops_holding_the_gpu_awake():
     assert a.idle_seconds() == 0.0  # in flight and recent: busy
     now[0] = STALL_SECONDS + 60
     assert a.idle_seconds() == STALL_SECONDS + 60  # a client that stopped reading no longer counts
+
+
+async def test_auto_hourly_limit_leaves_out_dear_gpus(make_ctrl):
+    backend = FakeBackend()
+    ctrl = make_ctrl(backend=backend, auto_max_units_per_hour=5, auto_preference=["H100", "A100", "G4", "L4"])
+    skip, _ = ctrl.over_rate_limit()
+    assert {"H100", "A100", "G4"} <= skip and "L4" not in skip and "T4" not in skip
+    await ctrl.start_runtime("auto")
+    assert ctrl.runtime.handle.accelerator == "L4" and backend.provision_attempts == ["L4"]
+
+
+async def test_auto_hourly_limit_below_every_gpu(make_ctrl):
+    ctrl = make_ctrl(auto_max_units_per_hour=1)
+    with pytest.raises(Exception, match="Auto limit of 1 units"):
+        await ctrl.start_runtime("auto")
+    assert ctrl.runtime.handle is None
+
+
+async def test_start_uses_the_wait_setting(make_ctrl):
+    ctrl = make_ctrl(queue_wait_minutes=45)
+    await ctrl.start_runtime()
+    assert ctrl.runtime.retry.max_wait_s == 45 * 60

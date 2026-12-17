@@ -31,7 +31,7 @@ from .guardians.idle import IdleWatchdog
 from .guardians.monitors import BalanceMonitor, HeartbeatMonitor
 from .proxy.security import get_or_create_api_key, rotate_api_key
 from .proxy.wake import WakeController
-from .runtime.manager import RuntimeManager
+from .runtime.manager import RetryPolicy, RuntimeManager
 from .runtime.state import RuntimeState
 from .store.db import HistoryStore
 
@@ -97,6 +97,7 @@ class AppController:
         self.catalog = catalog or default_catalog()
         self.secrets = secrets or SecretStore()
         self.runtime = RuntimeManager(self.backend, self.bus)
+        self.retry_from_settings = True  # tests turn this off to set their own fast policy
         self.metrics: GpuMetrics | None = None
         self.balance: Balance | None = None
         self.last_tok_s: float | None = None
@@ -234,15 +235,28 @@ class AppController:
             if reason := self.budget.start_refusal(self.balance):
                 raise BudgetRefused(reason)
         self.activity.touch()  # a fresh runtime gets a full idle period
+        if self.retry_from_settings:
+            self.runtime.retry = RetryPolicy.for_minutes(self.settings.queue_wait_minutes)
+        skip, why = self.over_rate_limit()
         try:
             await self.runtime.start(accelerator or self.settings.accelerator,
                                      model=model or self.settings.default_model,
-                                     preference=self.settings.auto_preference)
+                                     preference=self.settings.auto_preference, skip=skip, skip_reason=why)
         finally:
             h = self.runtime.handle
             if h is not None and self.budget.started_at is None:
                 self.budget.on_started(h.runtime_id, h.accelerator, h.gpu_name, at=h.created_at or None)
             self.activity.touch()
+
+    def over_rate_limit(self) -> tuple[set[str], str]:
+        """GPU types Auto leaves out for costing more than the user's hourly limit, and what to say if
+        that leaves none. Rates are the catalog's (Colab only reports the rate of a running machine)."""
+        cap = self.settings.auto_max_units_per_hour
+        if not cap:
+            return set(), ""
+        skip = {t.accelerator for t in self.catalog.gpus.values() if t.units_per_hour > cap}
+        return skip, (f"Every GPU this account can use costs more than your Auto limit of {cap:g} units an "
+                      "hour. Raise the limit in Setup, or pick a GPU yourself.")
 
     def launch_start(self, accelerator: str | None = None, model: str | None = None) -> None:
         """Start in the background (the dashboard follows progress in the status bar).

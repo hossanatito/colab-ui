@@ -11,7 +11,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,13 +53,27 @@ class StartCancelled(BackendError):
 
 @dataclass
 class RetryPolicy:
-    """Backoff between rounds when every candidate GPU tier is full."""
+    """How long to keep asking while every candidate GPU tier is full.
 
-    delays: Sequence[float] = (8, 15, 25, 30, 30, 30)  # seconds; one round per entry
+    The first waits come from ``delays``; after them each wait is ``then`` seconds, or the start gives up
+    when ``then`` is None. ``max_wait_s`` caps the total time spent waiting (None: until cancelled).
+    Waiting costs nothing: no machine is held until one is assigned.
+    """
 
-    @property
-    def rounds(self) -> int:
-        return len(self.delays) + 1
+    delays: Sequence[float] = (8, 15, 25, 30)
+    then: float | None = 60.0
+    max_wait_s: float | None = 180.0
+
+    @classmethod
+    def for_minutes(cls, minutes: int) -> RetryPolicy:
+        """The policy for the "Keep trying for" setting (0: until the user stops it)."""
+        return cls(max_wait_s=minutes * 60.0 if minutes else None)
+
+    def delay(self, round_no: int) -> float | None:
+        """The wait after round ``round_no`` (0-based) failed, or None to give up."""
+        if round_no < len(self.delays):
+            return float(self.delays[round_no])
+        return self.then
 
 
 class RuntimeManager:
@@ -94,11 +108,12 @@ class RuntimeManager:
 
     # ------------------------------------------------------------ start
     async def start(self, accelerator: str, *, model: str | None = None,
-                    preference: Sequence[str] = ()) -> RuntimeHandle:
+                    preference: Sequence[str] = (), skip: Collection[str] = (),
+                    skip_reason: str = "") -> RuntimeHandle:
         """Provision a runtime and (optionally) pull ``model``.
 
-        ``accelerator="auto"`` tries the eligible tiers in ``preference`` order,
-        backing off between rounds while every tier is full.
+        ``accelerator="auto"`` tries the eligible tiers in ``preference`` order, leaving out those in
+        ``skip`` (over the user's hourly limit), and backs off between rounds while every tier is full.
         """
         async with self._lock:
             if self.handle is not None:
@@ -106,7 +121,7 @@ class RuntimeManager:
             self._cancel_start.clear()
             self._starting = asyncio.current_task()
             try:  # listing GPUs is the first call to Colab, so a sign-out shows up here
-                candidates = await self._candidates(accelerator, preference)
+                candidates = await self._candidates(accelerator, preference, skip, skip_reason)
                 self.handle = await self._provision_with_retry(candidates)
             except AuthExpired as exc:
                 self._settle(S.AUTH_EXPIRED, str(exc))
@@ -138,7 +153,8 @@ class RuntimeManager:
         """Stop waiting in the Queued state (the user gave up on a full tier)."""
         self._cancel_start.set()
 
-    async def _candidates(self, accelerator: str, preference: Sequence[str]) -> list[str]:
+    async def _candidates(self, accelerator: str, preference: Sequence[str], skip: Collection[str] = (),
+                          skip_reason: str = "") -> list[str]:
         options = await self.backend.accelerators()
         eligible = [o.accelerator for o in options if o.eligible]
         if accelerator.lower() != "auto":
@@ -150,11 +166,16 @@ class RuntimeManager:
         ordered = [a for a in ordered if a not in ("NONE", "CPU")]  # Auto never picks a CPU-only VM
         if not ordered:
             raise BackendError("This account has no eligible GPUs")
-        return ordered
+        allowed = [a for a in ordered if a not in skip]
+        if not allowed:
+            raise BackendError(skip_reason or "Every GPU this account can use is excluded")
+        return allowed
 
     async def _provision_with_retry(self, candidates: list[str]) -> RuntimeHandle:
         last: CapacityUnavailable | None = None
-        for round_no in range(self.retry.rounds):
+        began = time.monotonic()
+        round_no = 0
+        while True:
             for accel in candidates:
                 try:
                     return await self.backend.provision(accel, dict(OLLAMA_ENV), self._on_progress,
@@ -162,17 +183,25 @@ class RuntimeManager:
                 except CapacityUnavailable as exc:
                     log.info("%s unavailable: %s", accel, exc)
                     last = exc
-            if round_no == self.retry.rounds - 1:
+            delay = self.retry.delay(round_no)
+            waited = time.monotonic() - began
+            if delay is not None and self.retry.max_wait_s is not None:
+                delay = min(delay, self.retry.max_wait_s - waited)
+            if delay is None or delay <= 0:
                 break
-            delay = self.retry.delays[round_no]
-            self.sm.to(S.QUEUED, f"{', '.join(candidates)} full; retrying in {delay:.0f}s "
-                                 f"(round {round_no + 1}/{self.retry.rounds - 1})")
+            round_no += 1
+            limit = self.retry.max_wait_s
+            so_far = (f"waited {_mmss(waited)} of {_mmss(limit)}" if limit is not None
+                      else f"waiting {_mmss(waited)}; Stop waiting gives up")
+            self.sm.to(S.QUEUED, f"{', '.join(candidates)} full; trying again in {delay:.0f}s ({so_far})")
             try:
                 await asyncio.wait_for(self._cancel_start.wait(), delay)
             except TimeoutError:
                 continue
             raise StartCancelled("Start cancelled while waiting for a GPU")
-        raise CapacityUnavailable(f"No GPU available after {self.retry.rounds} rounds: {last}")
+        waited = time.monotonic() - began
+        after = f" after waiting {_mmss(waited)}" if waited >= 1 else ""
+        raise CapacityUnavailable(f"No GPU free{after}: {last}")
 
     async def _on_progress(self, state: RuntimeState, detail: str) -> None:
         self.sm.to(state, detail)
@@ -377,6 +406,11 @@ class RuntimeManager:
 
     def _clear_persisted(self) -> None:
         self.state_file.unlink(missing_ok=True)
+
+
+def _mmss(seconds: float) -> str:
+    m, s = divmod(int(max(0, seconds)), 60)
+    return f"{m}:{s:02d}"
 
 
 def _ollama_error(body: str) -> str:

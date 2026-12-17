@@ -8,7 +8,7 @@ from colab_bridge.events import EventBus
 from colab_bridge.runtime.manager import OLLAMA_ENV, RetryPolicy, RuntimeManager, StartCancelled
 from colab_bridge.runtime.state import RuntimeState as S
 
-FAST = RetryPolicy(delays=(0.01, 0.01))
+FAST = RetryPolicy(delays=(0.01, 0.01), then=None)
 
 
 def make(backend=None, tmp_path=None, retry=FAST):
@@ -52,7 +52,7 @@ async def test_auto_prefers_order_and_skips_full_tier(tmp_path):
 
 async def test_auto_queues_then_succeeds(tmp_path):
     backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 2})
-    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(0.01, 0.01, 0.01)))
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(0.01, 0.01, 0.01), then=None))
     with bus.subscribe("state") as sub:
         await mgr.start("auto", preference=["L4"])
         states = [e.data["new"] for e in sub.drain()]
@@ -210,3 +210,49 @@ async def test_a_failed_start_after_a_reclaim_reports_the_error(tmp_path):
     with pytest.raises(BackendError):
         await mgr.start("L4")
     assert mgr.state == S.ERROR  # was an InvalidTransition from Reclaimed
+
+
+async def test_keeps_trying_until_the_wait_limit(tmp_path):
+    backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 99})
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy(delays=(), then=0.02, max_wait_s=0.15))
+    with bus.subscribe("state") as sub, pytest.raises(CapacityUnavailable, match="No GPU free"):
+        await mgr.start("auto", preference=["L4"])
+    queued = [e.data["detail"] for e in sub.drain() if e.data["new"] == S.QUEUED]
+    assert len(queued) >= 4 and "of 0:00" in queued[0]  # many rounds, each saying how long it has waited
+    assert len(backend.provision_attempts) == len(queued) + 1
+    assert mgr.state == S.ERROR
+
+
+async def test_no_wait_limit_keeps_going_until_cancelled(tmp_path):
+    backend = FakeBackend(eligible=("L4",), full_tiers={"L4": 99})
+    mgr, bus = make(backend, tmp_path, retry=RetryPolicy.for_minutes(0))
+    mgr.retry.delays, mgr.retry.then = (), 0.01
+    task = asyncio.create_task(mgr.start("L4"))
+    while len(backend.provision_attempts) < 20:  # noqa: ASYNC110
+        await asyncio.sleep(0.01)
+    assert "Stop waiting" in mgr.sm.detail
+    mgr.cancel_start()
+    with pytest.raises(StartCancelled):
+        await task
+
+
+def test_policy_for_the_setting():
+    assert RetryPolicy.for_minutes(30).max_wait_s == 1800
+    assert RetryPolicy.for_minutes(0).max_wait_s is None
+    p = RetryPolicy(delays=(5,), then=None)
+    assert p.delay(0) == 5 and p.delay(1) is None
+
+
+async def test_auto_skips_tiers_over_the_hourly_limit(tmp_path):
+    backend = FakeBackend()
+    mgr, _ = make(backend, tmp_path)
+    handle = await mgr.start("auto", preference=["H100", "A100", "L4"], skip={"H100", "A100"})
+    assert handle.accelerator == "L4" and backend.provision_attempts == ["L4"]
+    await mgr.stop()
+
+
+async def test_auto_with_every_tier_over_the_limit(tmp_path):
+    mgr, _ = make(FakeBackend(eligible=("H100",)), tmp_path)
+    with pytest.raises(BackendError, match="limit"):
+        await mgr.start("auto", preference=["H100"], skip={"H100"}, skip_reason="over your limit")
+    assert mgr.state == S.ERROR
