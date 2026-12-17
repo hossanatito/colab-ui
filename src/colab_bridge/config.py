@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from platformdirs import user_data_dir
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
 
 from . import APP_DIR, LEGACY_APP_DIR
 
@@ -77,6 +77,8 @@ class Settings(BaseModel):
     """User-visible settings. Unknown keys in the file are ignored, missing keys take defaults."""
 
     model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    # Values set for this run only (command-line flags): used, but saved as they were before.
+    _run_only: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     # --- Servers (always loopback; see validator) ---
     ui_host: str = "127.0.0.1"
@@ -152,11 +154,23 @@ class Settings(BaseModel):
             path.replace(backup)
             return cls()
 
+    def set_for_this_run(self, **values: Any) -> None:
+        """Override settings without saving them (``--backend fake`` mustn't stick for later launches)."""
+        for key, value in values.items():
+            self._run_only.setdefault(key, self.model_dump(mode="json")[key])
+            setattr(self, key, value)
+
+    def keep(self, *keys: str) -> None:
+        """The user changed these on purpose: save them from now on."""
+        for key in keys:
+            self._run_only.pop(key, None)
+
     def save(self, path: Path | None = None) -> None:
         """Atomic write (temp file + replace) so a crash never leaves half a file."""
         path = path or settings_path()
+        data = {**self.model_dump(mode="json"), **self._run_only}
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.replace(tmp, path)
 
 

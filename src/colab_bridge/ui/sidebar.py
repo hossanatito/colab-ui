@@ -85,12 +85,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.load_accelerators = load_accelerators  # the Setup tab reloads the list after a sign-in
     ui.demo.load(load_accelerators, outputs=ui.accel)
 
-    async def on_accel(value: str) -> Any:
-        if value:
-            ctrl.update_settings(accelerator=value)
+    def presets_for(value: str) -> Any:
         return gr.update(choices=views.preset_choices(ctrl, ctrl.gpu_variant(value)))
 
-    ui.accel.change(on_accel, ui.accel, ui.model)
+    def on_accel(value: str) -> Any:
+        if value:  # only a choice the user made is saved: a list refilled while signed out mustn't overwrite it
+            ctrl.update_settings(accelerator=value)
+        return presets_for(value)
+
+    ui.accel.input(on_accel, ui.accel, ui.model)
+    ui.accel.change(presets_for, ui.accel, ui.model)
 
     async def start(accel: str, model: str) -> None:
         try:
@@ -129,22 +133,23 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                     ctrl.launch_start(ctrl.settings.accelerator, model)
                 except BackendError as exc:
                     raise gr.Error(str(exc)) from None
-                yield f"Starting the GPU, then downloading **{model}**..."
+                yield f"Starting the GPU, then downloading **{views.safe_md(model)}**..."
             else:
                 yield "The GPU is busy; try again when it's Ready."
             return
-        yield f"Downloading **{model}**..."
+        shown = views.safe_md(model)
+        yield f"Downloading **{shown}**..."
         try:
             async for p in ctrl.pull_model(model):
                 if p.get("total"):
                     pct = 100 * p.get("completed", 0) / p["total"]
-                    yield f"Downloading **{model}**: {pct:.0f}% of {views.fmt_gb(p['total'])}"
+                    yield f"Downloading **{shown}**: {pct:.0f}% of {views.fmt_gb(p['total'])}"
                 elif p.get("status"):
-                    yield f"**{model}**: {p['status']}"
+                    yield f"**{shown}**: {views.safe_md(str(p['status']))}"
         except BackendError as exc:
-            yield f"⚠ {exc}"
+            yield f"⚠ {views.safe_md(str(exc))}"
             return
-        yield f"**{model}** is ready."
+        yield f"**{shown}** is ready."
 
     ui.load_model_fn = load_model
     ui.load_btn.click(load_model, ui.model, ui.pull_status)
@@ -159,11 +164,20 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             return "Saved."
         return save
 
-    ui.auto_start.change(saver("auto_start_on_request", bool), ui.auto_start, ui.settings_msg)
-    ui.idle.change(saver("idle_timeout_minutes", int), ui.idle, ui.settings_msg)
-    ui.stop_on_sleep.change(saver("stop_on_sleep", bool), ui.stop_on_sleep, ui.settings_msg)
-    ui.cap.change(saver("session_unit_cap", lambda v: float(v) if v else None), ui.cap, ui.settings_msg)
-    ui.floor.change(saver("min_balance_units", lambda v: float(v or 0)), ui.floor, ui.settings_msg)
+    # .input, not .change: the page-load refresh below sets these too, and that isn't a change to save.
+    ui.auto_start.input(saver("auto_start_on_request", bool), ui.auto_start, ui.settings_msg)
+    ui.idle.input(saver("idle_timeout_minutes", int), ui.idle, ui.settings_msg)
+    ui.stop_on_sleep.input(saver("stop_on_sleep", bool), ui.stop_on_sleep, ui.settings_msg)
+    ui.cap.input(saver("session_unit_cap", lambda v: float(v) if v else None), ui.cap, ui.settings_msg)
+    ui.floor.input(saver("min_balance_units", lambda v: float(v or 0)), ui.floor, ui.settings_msg)
+
+    def current_protections() -> tuple[Any, ...]:
+        """Built once at server start: re-read on every page load, so a reload shows what's saved."""
+        s = ctrl.settings
+        idle = s.idle_timeout_minutes if s.idle_timeout_minutes in (15, 30, 60, 0) else 30
+        return s.auto_start_on_request, s.stop_on_sleep, idle, s.session_unit_cap, s.min_balance_units
+
+    ui.demo.load(current_protections, None, [ui.auto_start, ui.stop_on_sleep, ui.idle, ui.cap, ui.floor])
 
 
 def button_states(ctrl: AppController) -> tuple[Any, Any, Any, Any, Any]:

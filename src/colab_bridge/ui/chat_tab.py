@@ -103,12 +103,15 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.model.change(think_for, [ui.model, ui.think], ui.think)
 
     def delete(tid: int | None, q: str) -> tuple[Any, Any, Any]:
-        if tid is None:
-            raise gr.Error("Open a chat first.")
+        if tid is None:  # also what a cancelled confirm sends
+            return gr.update(), gr.update(), gr.update()
         ctrl.store.delete_thread(tid)
         return [], None, refresh_threads(q, None)
 
-    ui.delete_chat.click(delete, [ui.thread_id, ui.search], [ui.chatbot, ui.thread_id, ui.threads])
+    # Confirmed in the browser first; a reply still streaming is stopped (see below).
+    ui.delete_chat.click(delete, [ui.thread_id, ui.search], [ui.chatbot, ui.thread_id, ui.threads],
+                         js="(tid, q) => confirm('Delete this chat? This cannot be undone.') ? [tid, q] "
+                            ": [null, q]")
 
     def export(tid: int | None) -> Any:
         if tid is None:
@@ -118,6 +121,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     ui.export_chat.click(export, ui.thread_id, ui.export_chat)
 
     ui.thread_id.change(lambda tid: gr.update(visible=tid is not None), ui.thread_id, ui.thread_actions)
+    ui.demo.load(lambda: ctrl.settings.default_model, None, ui.model)  # what's saved now, not at server start
 
     ui.preset.change(lambda p: SYSTEM_PRESETS.get(p, ""), ui.preset, ui.system)
     for comp in (ui.num_ctx, ui.model):
@@ -130,10 +134,12 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         if not text:
             return
         model = (model or ctrl.settings.default_model).strip()
-        history = [*history, {"role": "user", "content": text}]
-        yield history, tid, "", "", gr.update(), gr.update()
+        history = [*history, {"role": "user", "content": views.safe_md(text)}]
+        busy = gr.update(visible=False)  # no Delete or Export while a reply streams into the chat
+        yield history, tid, "", "", gr.update(), gr.update(), busy
         thinking_idx: int | None = None
         answer_idx: int | None = None
+        thought, answer = "", ""  # raw text; the Chatbot gets the escaped form
         status = ""
         opts = ChatOptions(model, system or "", float(temperature), int(num_ctx) if num_ctx else None, think or None)
         async for ev in stream_chat(ctrl, tid, text, opts):
@@ -141,13 +147,14 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 tid = ev.thread_id
                 continue
             if ev.kind == "status":
-                status = ev.text
+                status = views.safe_md(ev.text)
             elif ev.kind == "thinking":
                 if thinking_idx is None:
                     history.append({"role": "assistant", "content": "",
                                     "metadata": {"title": "Thinking", "status": "pending"}})
                     thinking_idx = len(history) - 1
-                history[thinking_idx]["content"] += ev.text
+                thought += ev.text
+                history[thinking_idx]["content"] = views.safe_md(thought)
                 status = ""
             elif ev.kind == "content":
                 if thinking_idx is not None:
@@ -155,20 +162,25 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 if answer_idx is None:
                     history.append({"role": "assistant", "content": ""})
                     answer_idx = len(history) - 1
-                history[answer_idx]["content"] += ev.text
+                answer += ev.text
+                history[answer_idx]["content"] = views.safe_md(answer)
                 status = ""
             elif ev.kind == "done":
                 tok = ev.stats.get("tok_per_s")
-                status = f"{model} · {tok:.1f} tokens/s" if tok else model
+                status = views.safe_md(f"{model} · {tok:.1f} tokens/s" if tok else model)
             elif ev.kind == "error":
-                status = f"⚠ {ev.text}"
-            yield history, tid, "", status, gr.update(), gr.update()
+                status = f"⚠ {views.safe_md(ev.text)}"
+            yield history, tid, "", status, gr.update(), gr.update(), gr.update()
         if thinking_idx is not None:
             history[thinking_idx]["metadata"]["status"] = "done"
-        yield history, tid, "", status, refresh_threads(search, tid), meter(tid, num_ctx)
+        yield (history, tid, "", status, refresh_threads(search, tid), meter(tid, num_ctx),
+               gr.update(visible=tid is not None))
 
     inputs = [ui.msg, ui.chatbot, ui.thread_id, ui.model, ui.system, ui.temperature, ui.num_ctx, ui.think,
               ui.search]
-    outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads, ui.ctx_meter]
+    outputs = [ui.chatbot, ui.thread_id, ui.msg, ui.chat_status, ui.threads, ui.ctx_meter, ui.thread_actions]
     submit = ui.msg.submit(send, inputs, outputs)
-    ui.msg.stop(lambda tid, q: refresh_threads(q, tid), [ui.thread_id, ui.search], ui.threads, cancels=[submit])
+    # New chat stops the reply: otherwise the screen looks like a fresh chat while the old reply streams on.
+    ui.new_chat.click(None, None, None, cancels=[submit])
+    ui.msg.stop(lambda tid, q: (refresh_threads(q, tid), gr.update(visible=tid is not None)),
+                [ui.thread_id, ui.search], [ui.threads, ui.thread_actions], cancels=[submit])

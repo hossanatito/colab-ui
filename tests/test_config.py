@@ -78,3 +78,14 @@ def test_data_folder_kept_where_it_is_when_it_cannot_move(tmp_path, monkeypatch)
 
     monkeypatch.setattr(Path, "rename", refuse)
     assert _migrated(tmp_path / "GC-Labs") == tmp_path / "ColabOllamaBridge"
+
+
+def test_command_line_overrides_are_not_saved(tmp_path):
+    path = tmp_path / "settings.json"
+    s = Settings()
+    s.set_for_this_run(backend="fake")
+    s.idle_timeout_minutes = 60
+    s.save(path)
+    saved = json.loads(path.read_text())
+    assert saved["backend"] == "colab" and saved["idle_timeout_minutes"] == 60
+    assert s.backend == "fake"  # still used for this run

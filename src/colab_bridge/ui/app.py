@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import html
 import logging
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import PlainTextResponse
 
 from .. import APP_TITLE
-from ..proxy.security import LOOPBACK_NAMES, host_name
+from ..config import data_dir
+from ..proxy.security import LOOPBACK_NAMES, host_name, normalise_origin
 from ..proxy.server import bind_loopback
 from . import chat_tab, guide_tab, logs_tab, sidebar, views, wizard
 from .theme import CSS, HEAD, STATIC_DIR, STATIC_URL, make_theme
@@ -27,9 +31,37 @@ log = logging.getLogger(__name__)
 STATUS_SECONDS = 5.0
 
 
+class ToastFeed:
+    """Notices for every open tab, not just the first to ask: each tab keeps its own place in the feed.
+
+    One bus subscription for the server; a tab's cursor lives in its session state. Notices older than
+    ``MAX_AGE_S`` aren't shown, so a tab opened later doesn't get a pile of stale warnings.
+    """
+
+    MAX_AGE_S = 120.0
+
+    def __init__(self, ctrl: AppController):
+        self._sub = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started", "auth.expired")
+        self._items: collections.deque[tuple[int, float, str, dict[str, Any]]] = collections.deque(maxlen=50)
+        self._seq = 0
+
+    def _pull(self) -> None:
+        for ev in self._sub.drain():
+            self._seq += 1
+            self._items.append((self._seq, time.monotonic(), ev.topic, ev.data))
+
+    def since(self, cursor: int | None) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+        self._pull()
+        if cursor is None:  # a tab that just opened starts from recent notices only
+            cursor = 0
+        now = time.monotonic()
+        new = [(topic, data) for seq, at, topic, data in self._items if seq > cursor and now - at < self.MAX_AGE_S]
+        return new, self._seq
+
+
 def build_ui(ctrl: AppController) -> gr.Blocks:
     ui = SimpleNamespace()
-    toasts = ctrl.bus.subscribe("toast", "idle.warning", "budget.warning", "proxy.started", "auth.expired")
+    toasts = ToastFeed(ctrl)
     page = "setup" if wizard.needs_setup(ctrl) else "chat"
     with gr.Blocks(title=APP_TITLE, fill_width=True) as demo:
         ui.demo = demo
@@ -49,6 +81,7 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
                     with gr.Tab("Setup", id="setup") as ui.tab_setup:
                         wizard.build(ctrl, ui)
         ui.timer = gr.Timer(STATUS_SECONDS)
+        ui.toast_cursor = gr.State(None)  # this tab's place in the toast feed
         ui.nav.change(lambda p: gr.Tabs(selected=p), ui.nav, ui.tabs)
 
         sidebar.wire(ctrl, ui)
@@ -57,21 +90,23 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         logs_tab.wire(ctrl, ui)
         wizard.wire(ctrl, ui)
 
-        async def tick() -> tuple[Any, ...]:
-            for ev in toasts.drain():
-                _notify(ev.topic, ev.data)
+        async def tick(cursor: int | None) -> tuple[Any, ...]:
+            notices, cursor = toasts.since(cursor)
+            for topic, data in notices:
+                _notify(topic, data)
             speed = gr.update(visible=ctrl.runtime.ready)  # Guide: a speed test needs a loaded model
             start, stop, cancel, accel, load = sidebar.button_states(ctrl)
             if await ctrl.refresh_sign_in():  # signed in (or out) since the last look, e.g. with gcloud
                 choices, value = await sidebar.accelerator_choices(ctrl)
                 accel = {**accel, **gr.update(choices=choices, value=value)}
-            return _header(ctrl), start, stop, cancel, accel, load, speed
+            return _header(ctrl), start, stop, cancel, accel, load, speed, cursor
 
-        live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed]
-        ui.timer.tick(tick, None, live, show_progress="hidden")
+        live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed,
+                ui.toast_cursor]
+        ui.timer.tick(tick, ui.toast_cursor, live, show_progress="hidden")
         for btn in (ui.start_btn, ui.stop_btn, ui.cancel_btn):
-            btn.click(tick, None, live, show_progress="hidden")
-        demo.load(tick, None, live)
+            btn.click(tick, ui.toast_cursor, live, show_progress="hidden")
+        demo.load(tick, ui.toast_cursor, live)
     demo.parts = ui  # type: ignore[attr-defined]  # for tests
     return demo
 
@@ -81,6 +116,8 @@ def _header(ctrl: AppController) -> str:
 
 
 def _notify(topic: str, data: dict[str, Any]) -> None:
+    """Toasts render HTML, and their text can carry a client's User-Agent or an error from Ollama."""
+    data = {k: html.escape(v, quote=False) if isinstance(v, str) else v for k, v in data.items()}
     if topic == "toast":
         (gr.Warning if data.get("level") == "warning" else gr.Info)(data.get("text", ""))
     elif topic == "idle.warning":
@@ -93,19 +130,36 @@ def _notify(topic: str, data: dict[str, Any]) -> None:
         gr.Info(f"{data['conflict']}; the local API is on {data['url']}.")
 
 
+def _own_origins(request: Any) -> set[str]:
+    port = (request.scope.get("server") or ("", None))[1]
+    return {f"http://{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
+
+
 def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
-    async def loopback_only(request, call_next):  # DNS-rebinding guard, as on the proxy
+    async def loopback_only(request, call_next):
+        # DNS-rebinding guard, as on the proxy.
         if host_name(request.headers.get("host")) not in LOOPBACK_NAMES:
             return PlainTextResponse("Requests must be addressed to localhost", status_code=403)
+        # Gradio trusts every localhost origin, any port: a page from a local dev server could read the
+        # API key from /config or press Start. Only the dashboard's own pages may call it from a browser.
+        origin = request.headers.get("origin")
+        if origin is not None and normalise_origin(origin) not in _own_origins(request):
+            return PlainTextResponse("Cross-origin requests to the dashboard are not allowed", status_code=403)
+        if origin is None and request.headers.get("sec-fetch-site", "").lower() in ("cross-site", "same-site") \
+                and request.headers.get("sec-fetch-mode", "").lower() != "navigate":
+            return PlainTextResponse("Cross-origin requests to the dashboard are not allowed", status_code=403)
         return await call_next(request)
 
     app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="cb-static")  # bundled fonts
     demo = demo or build_ui(ctrl)
     return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, head=HEAD, footer_links=[],
                                ssr_mode=False, show_error=True,
+                               # Chat exports live in the data folder (%APPDATA% on Windows), which Gradio
+                               # otherwise refuses to serve.
+                               allowed_paths=[str(data_dir() / "exports")],
                                favicon_path=str(STATIC_DIR / "favicon.png"))
 
 

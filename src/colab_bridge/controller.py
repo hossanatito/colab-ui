@@ -209,6 +209,7 @@ class AppController:
         merged = Settings.model_validate({**self.settings.model_dump(), **changes})
         for key in changes:
             setattr(self.settings, key, getattr(merged, key))
+        self.settings.keep(*changes)
         self.settings.save()
         self.bus.publish("settings", changed=sorted(changes))
         return self.settings

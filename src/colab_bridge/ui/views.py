@@ -6,6 +6,7 @@ Kept free of Gradio so they can be unit-tested.
 from __future__ import annotations
 
 import html
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -316,6 +317,27 @@ def thread_choices(ctrl: AppController, search: str = "") -> list[tuple[str, int
     return out
 
 
+# Code fences (closed or still streaming) and inline code: Markdown shows these literally, so they're kept.
+_CODE = re.compile(r"(```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`)", re.S)
+_BAD_LINK = re.compile(r"\]\(\s*<?\s*(?:javascript|vbscript|data)\s*:", re.I)
+
+
+def safe_md(text: str | None) -> str:
+    """Text from a model, an API client or Ollama, made safe for a Chatbot or Markdown component.
+
+    Gradio's sanitiser lets ``javascript:`` links inside SVG through, and loads remote images (a way
+    to send chat text to another site). So outside code: every ``<`` is escaped (no HTML at all),
+    script and data link targets are dropped, and images become plain links. Code is left as it is,
+    so ``#include <stdio.h>`` still reads right.
+    """
+    parts = _CODE.split(text or "")
+    for i in range(0, len(parts), 2):  # even indices are outside code
+        t = parts[i].replace("<", "&lt;")
+        t = _BAD_LINK.sub("](#", t)
+        parts[i] = t.replace("![", "!\\[")
+    return "".join(parts)
+
+
 def chat_messages(ctrl: AppController, thread_id: int | None) -> list[dict[str, Any]]:
     """Stored messages in the Chatbot's format; thinking becomes a collapsed block."""
     if thread_id is None:
@@ -325,10 +347,10 @@ def chat_messages(ctrl: AppController, thread_id: int | None) -> list[dict[str, 
         if m.role == "system":
             continue
         if m.thinking:
-            out.append({"role": "assistant", "content": m.thinking,
+            out.append({"role": "assistant", "content": safe_md(m.thinking),
                         "metadata": {"title": "Thinking", "status": "done"}})
         if m.role in ("user", "assistant") and (m.content or not m.thinking):
-            out.append({"role": m.role, "content": m.content})
+            out.append({"role": m.role, "content": safe_md(m.content)})
     return out
 
 

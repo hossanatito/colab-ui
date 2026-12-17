@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     settings = Settings.load()
     if args.backend:
-        settings.backend = BackendKind(args.backend)
+        settings.set_for_this_run(backend=BackendKind(args.backend))
     from .logging_setup import setup_logging
     from .runner import main as run_main
 

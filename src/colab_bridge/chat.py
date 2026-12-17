@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import sqlite3
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -109,7 +110,10 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
     if thread_id is None or ctrl.store.get_thread(thread_id) is None:
         thread_id = ctrl.store.create_thread(user_text, source=UI_SOURCE, model=opts.model)
     yield ChatEvent("thread", thread_id=thread_id)
-    ctrl.store.add_message(thread_id, "user", user_text, model=opts.model)
+    previous = ctrl.store.messages(thread_id)[-1:]
+    if not (previous and previous[0].role == "user" and previous[0].content == user_text):
+        # A resend after the GPU failed to start (or a reply stopped before any text) mustn't store it twice.
+        ctrl.store.add_message(thread_id, "user", user_text, model=opts.model)
 
     try:
         async for ev in ensure_gpu(ctrl, opts.model):
@@ -181,15 +185,19 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
         finally:
             # Save whatever arrived, including a reply the user stopped half-way.
             text = "".join(content)
+            tok_s = stats.get("tok_per_s")
+            if tok_s:
+                ctrl.last_tok_s = tok_s
             if text or thinking:
-                tok_s = stats.get("tok_per_s")
-                ctrl.store.add_message(thread_id, "assistant", text, thinking="".join(thinking) or None,
-                                       model=opts.model, eval_count=stats.get("eval_count"),
-                                       eval_ms=stats.get("eval_ms"), prompt_tokens=stats.get("prompt_tokens"),
-                                       ttft_ms=round((first - started) * 1000, 1) if first else None,
-                                       tok_per_s=tok_s)
-                if tok_s:
-                    ctrl.last_tok_s = tok_s
+                try:
+                    ctrl.store.add_message(thread_id, "assistant", text, thinking="".join(thinking) or None,
+                                           model=opts.model, eval_count=stats.get("eval_count"),
+                                           eval_ms=stats.get("eval_ms"), prompt_tokens=stats.get("prompt_tokens"),
+                                           ttft_ms=round((first - started) * 1000, 1) if first else None,
+                                           tok_per_s=tok_s)
+                except sqlite3.IntegrityError:  # the chat was deleted while it was answering
+                    log.info("Chat %s was deleted mid-reply; the reply isn't saved", thread_id)
+                    thread_id = None
             ctrl.store.log_request(method="POST", path="/api/chat", client=UI_CLIENT, model=opts.model,
                                    status=status or 499, duration_ms=round((time.perf_counter() - started) * 1000, 1),
                                    tok_per_s=stats.get("tok_per_s"), eval_count=stats.get("eval_count"),
