@@ -20,7 +20,7 @@ from typing import Any
 
 from ..config import history_db_path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TITLE_MAX = 60
 
 
@@ -51,16 +51,46 @@ class Message:
     tok_per_s: float | None = None
 
 
-def conversation_hash(messages: Sequence[dict[str, Any]]) -> str:
-    """Stable hash of a conversation's role/content sequence.
+_EMPTY_HASH = hashlib.sha256(b"").hexdigest()
+# A thread is only continued on a match that includes a reply: a first message alone ("hi") is too common
+# to say two conversations are the same one.
+MIN_MATCH_TURNS = 2
 
-    External clients resend the whole conversation every turn. After each reply we
-    store the hash of (request messages + reply); the next request's messages minus
-    its newest user turn hash to the same value, which identifies the thread.
+
+def prefix_hashes(messages: Sequence[dict[str, Any]], start: str = _EMPTY_HASH) -> list[str]:
+    """Hashes of every opening of a conversation: ``[h(m1), h(m1, m2), ...]``.
+
+    Chained (each hash covers the one before it), so all of them cost one pass over the text, even for an
+    agent conversation full of large tool outputs. Only role and text count, so a client that resends a
+    message with different formatting (content parts, trailing spaces, null for "") still matches.
     """
-    norm = [{"role": m.get("role", ""), "content": _text(m.get("content")).strip()} for m in messages
-            if m.get("role") in ("system", "user", "assistant", "tool")]
-    return hashlib.sha256(json.dumps(norm, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    out, h = [], start
+    for m in messages:
+        if m.get("role") not in ("system", "user", "assistant", "tool"):
+            continue
+        part = json.dumps([m.get("role", ""), _text(m.get("content")).strip()], ensure_ascii=False)
+        h = hashlib.sha256(f"{h}\n{part}".encode()).hexdigest()
+        out.append(h)
+    return out
+
+
+def conversation_hash(messages: Sequence[dict[str, Any]]) -> str:
+    """Hash of a whole conversation's role/content sequence (the last of :func:`prefix_hashes`)."""
+    hashes = prefix_hashes(messages)
+    return hashes[-1] if hashes else _EMPTY_HASH
+
+
+def tool_summary(names: Sequence[str]) -> str:
+    """What a reply that only called tools shows in the history."""
+    return f"Called tool{'s' if len(names) > 1 else ''}: {', '.join(names)}" if names else ""
+
+
+def _call_names(message: dict[str, Any]) -> list[str]:
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    return [c["function"]["name"] for c in calls if isinstance(c, dict) and isinstance(c.get("function"), dict)
+            and isinstance(c["function"].get("name"), str)]
 
 
 def _text(content: Any) -> str:
@@ -99,6 +129,19 @@ class HistoryStore:
         if version < 1:
             sql = resources.files(__package__).joinpath("schema.sql").read_text(encoding="utf-8")
             self._db.executescript(sql)
+        if version < 2:
+            # Every point an external conversation reached, so a request continues the thread it shares the
+            # longest opening with (a regenerated reply, an agent's tool steps), not only the latest point.
+            self._db.executescript("""
+                CREATE TABLE IF NOT EXISTS thread_points (
+                    thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    source    TEXT    NOT NULL,
+                    hash      TEXT    NOT NULL,
+                    PRIMARY KEY (source, hash, thread_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_thread_points_thread ON thread_points(thread_id);
+            """)
+        if version < SCHEMA_VERSION:
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     # One connection is shared by the event loop and Gradio's worker threads. Every statement, and reading
@@ -165,21 +208,15 @@ class HistoryStore:
         params.append(limit)
         return [_thread(r) for r in self._all(sql, params)]
 
-    def find_thread_by_prefix(self, prefix_hash: str, source: str | None = None) -> int | None:
-        """The thread whose conversation so far hashes to ``prefix_hash``, from the same client.
+    def thread_at(self, source: str, point: str) -> int | None:
+        """The one thread from ``source`` that reached ``point``; None if none did, or several did."""
+        rows = self._all("SELECT DISTINCT thread_id FROM thread_points WHERE source=? AND hash=? LIMIT 2",
+                         (source, point))
+        return int(rows[0]["thread_id"]) if len(rows) == 1 else None
 
-        Two conversations from different apps (or two that open identically in one app) can share a prefix:
-        only a single match from the same source is trusted; otherwise a new thread is safer than a mix-up.
-        """
-        sql, params = "SELECT id FROM threads WHERE prefix_hash=?", [prefix_hash]
-        if source is not None:
-            sql += " AND source=?"
-            params.append(source)
-        rows = self._all(sql + " ORDER BY updated_at DESC LIMIT 2", params)
-        return int(rows[0]["id"]) if len(rows) == 1 else None
-
-    def set_prefix_hash(self, thread_id: int, prefix_hash: str | None) -> None:
-        self._run("UPDATE threads SET prefix_hash=? WHERE id=?", (prefix_hash, thread_id))
+    def _add_points(self, thread_id: int, source: str, points: Sequence[str]) -> None:
+        sql = "INSERT OR IGNORE INTO thread_points(thread_id, source, hash) VALUES (?,?,?)"
+        self._tx([(sql, (thread_id, source, h)) for h in points])  # one transaction
 
     # ------------------------------------------------------------ messages
     def add_message(self, thread_id: int, role: str, content: str, *, thinking: str | None = None,
@@ -202,27 +239,41 @@ class HistoryStore:
 
     # ------------------------------------------------------------ external conversations
     def record_external_turn(self, source: str, model: str | None, request_messages: Sequence[dict[str, Any]],
-                             reply: str, *, thinking: str | None = None, **metrics: Any) -> int:
+                             reply: str, *, thinking: str | None = None, tool_calls: Sequence[str] = (),
+                             **metrics: Any) -> int:
         """Save one request/response from an external client, continuing its thread when possible.
 
-        Threads are matched on the conversation without its system messages: agent clients (Continue, Cline)
-        put the time or open files in the system prompt, which changes every turn.
+        The request joins the thread from the same client that it shares the longest opening with: the
+        usual next turn, a regenerated reply (the same request again), an edited last message, or an
+        agent's next step after tool calls. Matching leaves out system messages: agent clients (Continue,
+        Cline) put the time or open files there, which changes every turn.
         """
         msgs = [m for m in request_messages if m.get("role") in ("system", "user", "assistant", "tool")]
         turns = [m for m in msgs if m.get("role") != "system"]
+        points = prefix_hashes(turns)
         with self._lock:  # find-then-create must not interleave with another turn from the same client
-            thread_id = (self.find_thread_by_prefix(conversation_hash(turns[:-1]), source)
-                         if len(turns) > 1 else None)
+            thread_id, known = None, 0
+            for n in range(len(points), MIN_MATCH_TURNS - 1, -1):
+                thread_id = self.thread_at(source, points[n - 1])
+                if thread_id is not None:
+                    known = n
+                    break
             if thread_id is None:
                 first_user = next((m.get("content") for m in msgs if m.get("role") == "user"), "")
                 thread_id = self.create_thread(_text(first_user) or f"{source} chat", source=source, model=model)
                 new = msgs  # store the whole visible conversation once
             else:
-                new = turns[-1:]
+                new = turns[known:]  # what the thread hasn't seen yet (nothing, for a regenerated reply)
             for m in new:
-                self.add_message(thread_id, m["role"], _text(m.get("content")), model=model)
-            self.add_message(thread_id, "assistant", reply, thinking=thinking, model=model, **metrics)
-            self.set_prefix_hash(thread_id, conversation_hash([*turns, {"role": "assistant", "content": reply}]))
+                text = _text(m.get("content"))
+                if m.get("role") == "assistant" and not text.strip():
+                    text = tool_summary(_call_names(m))
+                self.add_message(thread_id, m["role"], text, model=model)
+            self.add_message(thread_id, "assistant", reply if reply.strip() else tool_summary(tool_calls),
+                             thinking=thinking, model=model, **metrics)
+            # Hash the reply as the client will resend it (its text, "" for a tool-only reply).
+            after = prefix_hashes([{"role": "assistant", "content": reply}], points[-1] if points else _EMPTY_HASH)
+            self._add_points(thread_id, source, [*points, *after])
             return thread_id
 
     # ------------------------------------------------------------ request log

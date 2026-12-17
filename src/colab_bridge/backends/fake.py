@@ -24,11 +24,11 @@ from .base import (
 from .fake_ollama import FakeOllama, FakeOllamaServer
 
 FAKE_GPUS = {
-    "T4": ("Tesla T4", 15.0, 2.0),
-    "L4": ("NVIDIA L4", 22.5, 3.0),
-    "A100": ("NVIDIA A100-SXM4-40GB", 40.0, 11.0),
-    "G4": ("NVIDIA RTX PRO 6000 Blackwell Server Edition", 96.0, 7.5),
-    "H100": ("NVIDIA H100 80GB HBM3", 80.0, 18.0),
+    "T4": ("Tesla T4", 16.1, 2.0),  # VRAM in decimal GB, as the real backend reports it
+    "L4": ("NVIDIA L4", 24.2, 3.0),
+    "A100": ("NVIDIA A100-SXM4-40GB", 42.9, 11.0),
+    "G4": ("NVIDIA RTX PRO 6000 Blackwell Server Edition", 102.6, 7.5),
+    "H100": ("NVIDIA H100 80GB HBM3", 85.5, 18.0),
 }
 
 

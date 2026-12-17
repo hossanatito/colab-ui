@@ -38,8 +38,11 @@ class GpuVariant:
 
     @property
     def vram_label(self) -> str:
-        """Memory as people quote it: '40 GB' for an A100-40 (binary units, like nvidia-smi)."""
-        return f"{self.vram_mib / 1024:.0f} GB"
+        """Memory in decimal GB, the unit used for every size in the app (as Ollama and the fit table do).
+
+        NVIDIA's names count binary gigabytes, so an "A100-40" shows 43 GB here.
+        """
+        return f"{self.vram_gb:.0f} GB"
 
 
 @dataclass(frozen=True)

@@ -80,3 +80,20 @@ def test_tap_is_bounded():
     tap = StreamTap("application/json", started=0.0, max_buffer=10)
     tap.feed(b"x" * 100, now=0.1)
     assert tap.finish(now=0.1).text == ""
+
+
+def test_tap_records_tool_calls_from_ollama_and_openai_streams():
+    import json
+    tap = StreamTap("application/x-ndjson", started=0.0)
+    tap.feed((json.dumps({"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": "read_file", "arguments": {"path": "a.py"}}}]}, "done": False}) + "\n").encode(), 0.1)
+    tap.feed((json.dumps({"message": {"content": ""}, "done": True, "eval_count": 9}) + "\n").encode(), 0.2)
+    assert tap.finish(0.3).tool_calls == ["read_file"]
+
+    sse = StreamTap("text/event-stream", started=0.0)
+    for delta in ({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "search", "arguments": ""}}]},
+                  {"tool_calls": [{"index": 0, "function": {"arguments": "{\"q\":"}}]},
+                  {"tool_calls": [{"index": 1, "id": "c2", "function": {"name": "open", "arguments": "{}"}}]}):
+        sse.feed(f"data: {json.dumps({'choices': [{'delta': delta}]})}\n\n".encode(), 0.1)
+    sse.feed(b"data: [DONE]\n\n", 0.2)
+    assert sse.finish(0.3).tool_calls == ["search", "open"]  # one name per call, not per chunk

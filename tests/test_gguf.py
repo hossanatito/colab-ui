@@ -96,3 +96,51 @@ def test_gpt_oss_alternates():
 ])
 def test_split_tag(tag, expected):
     assert split_tag(tag) == expected
+
+
+def test_unknown_value_type_is_a_gguf_error():
+    blob = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + _s("x.odd") + struct.pack("<I", 99) + b"\0" * 8
+    with pytest.raises(GGUFError, match="unknown GGUF value type 99"):
+        parse_gguf_metadata(blob)
+
+
+def test_absurd_lengths_fail_fast_instead_of_asking_for_more():
+    blob = b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", 1 << 40)
+    with pytest.raises(GGUFError):
+        parse_gguf_metadata(blob)
+
+
+def test_a_huge_vocabulary_is_skipped_quickly():
+    import time
+    vocab = [f"tok{i}" for i in range(200_000)]
+    blob = gguf({"general.architecture": "llama", "tokenizer.ggml.tokens": vocab, "llama.block_count": 2})
+    t0 = time.perf_counter()
+    meta = parse_gguf_metadata(blob)
+    assert meta["tokenizer.ggml.tokens"] is None and meta["llama.block_count"] == 2
+    assert time.perf_counter() - t0 < 2.0
+
+
+async def test_a_server_that_ignores_range_is_not_read_to_the_end():
+    import httpx
+
+    from colab_bridge.catalog.gguf import fetch_model_facts
+    head = gguf({"general.architecture": "llama", "llama.block_count": 2, "llama.attention.head_count": 8,
+                 "llama.embedding_length": 512})
+    sent = 0
+
+    async def huge_body():  # "the whole 20 GB file"
+        nonlocal sent
+        yield head
+        while sent < (1 << 30):
+            sent += 1 << 20
+            yield b"\0" * (1 << 20)
+
+    def handler(request):
+        if "/manifests/" in request.url.path:
+            return httpx.Response(200, json={"layers": [{"mediaType": "application/vnd.ollama.image.model",
+                                                         "size": 5_000_000_000, "digest": "sha256:x"}]})
+        return httpx.Response(200, content=huge_body())  # 200, not 206: Range ignored
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        facts = await fetch_model_facts(client, "llama3:8b")
+    assert facts.n_layers == 2 and sent < (8 << 20)  # stopped after the first chunk, not 1 GB later

@@ -46,6 +46,11 @@ def split_tag(tag: str) -> tuple[str, str]:
     return name, ref or "latest"
 
 
+# Sanity limits: real metadata is a few MB; anything past these is a corrupt or hostile file.
+MAX_STRING = 16 << 20
+MAX_KEPT_ITEMS = 1 << 16  # per-layer arrays have one entry per layer
+
+
 class _Reader:
     def __init__(self, buf: bytes):
         self.buf, self.pos = buf, 0
@@ -58,25 +63,52 @@ class _Reader:
         return out
 
     def scalar(self, t: int) -> Any:
-        fmt = _SCALARS[t]
+        fmt = _SCALARS.get(t)
+        if fmt is None:
+            raise GGUFError(f"unknown GGUF value type {t}")
         return struct.unpack(fmt, self.take(struct.calcsize(fmt)))[0]
 
-    def string(self) -> str:
+    def _length(self) -> int:
         (n,) = struct.unpack("<Q", self.take(8))
-        return self.take(n).decode("utf-8", errors="replace")
+        if n > MAX_STRING:
+            raise GGUFError(f"GGUF string of {n} bytes")
+        return n
+
+    def string(self) -> str:
+        return self.take(self._length()).decode("utf-8", errors="replace")
+
+    def skip(self, t: int) -> None:
+        """Step over a value without building it (a 150k-entry tokenizer vocabulary, say)."""
+        if t == _T_STRING:
+            self.take(self._length())
+        elif t == _T_ARRAY:
+            (sub,) = struct.unpack("<I", self.take(4))
+            (n,) = struct.unpack("<Q", self.take(8))
+            if sub in _SCALARS:
+                self.take(n * struct.calcsize(_SCALARS[sub]))
+            else:
+                for _ in range(n):
+                    self.skip(sub)
+        else:
+            self.take(struct.calcsize(_SCALARS.get(t) or _bad_type(t)))
 
     def value(self, t: int, keep_arrays: bool) -> Any:
         if t == _T_STRING:
             return self.string()
         if t == _T_ARRAY:
+            if not keep_arrays:
+                self.skip(t)
+                return None
             (sub,) = struct.unpack("<I", self.take(4))
             (n,) = struct.unpack("<Q", self.take(8))
-            if not keep_arrays and sub in _SCALARS:  # skip big numeric arrays quickly
-                self.take(n * struct.calcsize(_SCALARS[sub]))
-                return None
-            items = [self.value(sub, keep_arrays) for _ in range(n)]
-            return items if keep_arrays else None
+            if n > MAX_KEPT_ITEMS:
+                raise GGUFError(f"GGUF array of {n} items where one per layer was expected")
+            return [self.value(sub, keep_arrays) for _ in range(n)]
         return self.scalar(t)
+
+
+def _bad_type(t: int) -> str:
+    raise GGUFError(f"unknown GGUF value type {t}")
 
 
 def _keep_array(key: str) -> bool:
@@ -237,9 +269,7 @@ async def fetch_model_facts(client: httpx.AsyncClient, tag: str, *, first_chunk:
     url = f"{REGISTRY}/v2/{name}/blobs/{model_layers[0]['digest']}"
     buf, want = b"", first_chunk
     while True:
-        r = await client.get(url, headers={"Range": f"bytes={len(buf)}-{want - 1}"}, follow_redirects=True)
-        r.raise_for_status()
-        buf += r.content
+        buf = await _read_range(client, url, buf, want)
         try:
             meta = parse_gguf_metadata(buf)
             projector = sum(lyr["size"] for lyr in layers if lyr.get("mediaType") == PROJECTOR_MEDIA)
@@ -248,3 +278,24 @@ async def fetch_model_facts(client: httpx.AsyncClient, tag: str, *, first_chunk:
             if want >= max_bytes:
                 raise GGUFError(f"{tag}: GGUF metadata larger than {max_bytes} bytes") from None
             want = min(want * 4, max_bytes)
+
+
+async def _read_range(client: httpx.AsyncClient, url: str, have: bytes, want: int) -> bytes:
+    """The file's first ``want`` bytes, given the first ``len(have)``.
+
+    Streams, and stops reading at ``want``: a server that ignores Range answers 200 with the whole
+    file (tens of GB), which must never be read into memory.
+    """
+    async with client.stream("GET", url, headers={"Range": f"bytes={len(have)}-{want - 1}"},
+                             follow_redirects=True) as r:
+        r.raise_for_status()
+        start = len(have) if r.status_code == 206 else 0  # 200: the body starts at byte 0
+        got = bytearray()
+        async for part in r.aiter_bytes():
+            got += part
+            if len(got) >= want - start:
+                break
+    data = have[:start] + bytes(got[:want - start])
+    if len(data) <= len(have):  # nothing new: a file that ends inside its own metadata
+        raise GGUFError("the model file ended inside its metadata")
+    return data

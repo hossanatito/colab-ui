@@ -101,3 +101,22 @@ async def test_model_thinking_options_use_catalog_then_gpu(make_ctrl):
     await ctrl.start_runtime("L4")
     ctrl.backend.server(ctrl.runtime.handle).fake.models.add("custom:1b")
     assert await model_thinking_options(ctrl, "custom:1b") == ["off", "on"]  # from /api/show
+
+
+def test_context_warning_near_and_past_the_limit():
+    from colab_bridge.chat import context_warning
+    assert context_warning({"prompt_tokens": 3000, "eval_count": 200}, 8192) is None
+    near = context_warning({"prompt_tokens": 7000, "eval_count": 200}, 8192)
+    assert near and "88%" in near and "8k" in near
+    full = context_warning({"prompt_tokens": 8100, "eval_count": 60}, 8192)
+    assert full and "no longer fits" in full
+    assert context_warning({}, 8192) is None  # no counts (stopped early): say nothing
+
+
+async def test_a_chat_past_its_context_gets_a_warning(make_ctrl):
+    ctrl = make_ctrl(backend=FakeBackend(preinstalled_models=("qwen3:8b",)))
+    await ctrl.start_runtime()
+    # The fake reports 12 prompt tokens plus its reply: far past a 16-token window.
+    events = await collect(stream_chat(ctrl, None, "hello there", ChatOptions("qwen3:8b", num_ctx=16)))
+    warnings = [e.text for e in events if e.kind == "warning"]
+    assert warnings and "no longer fits" in warnings[0]

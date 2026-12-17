@@ -140,7 +140,7 @@ class Exchange:
         info, settings = self.info, ctrl.settings
         thread_id = None
         try:
-            if r and self.status == 200 and (r.text or r.thinking) and settings.save_external_chats:
+            if r and self.status == 200 and (r.text or r.thinking or r.tool_calls) and settings.save_external_chats:
                 msgs: list[dict[str, Any]] = []
                 if info.save_as_chat:
                     msgs = info.messages
@@ -148,7 +148,7 @@ class Exchange:
                     msgs = [{"role": "user", "content": info.prompt}]
                 if msgs:
                     thread_id = ctrl.store.record_external_turn(
-                        self.client, info.model, msgs, r.text, thinking=r.thinking or None,
+                        self.client, info.model, msgs, r.text, thinking=r.thinking or None, tool_calls=r.tool_calls,
                         eval_count=r.eval_count, eval_ms=r.eval_ms, prompt_tokens=r.prompt_tokens,
                         ttft_ms=r.ttft_ms, tok_per_s=r.tok_per_s)
             if info.kind is not Kind.META or self.status != 200:

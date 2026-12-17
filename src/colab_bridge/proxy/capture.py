@@ -125,6 +125,7 @@ class TapResult:
     ttft_ms: float | None = None
     tok_per_s: float | None = None
     error: str | None = None
+    tool_calls: list[str] = field(default_factory=list)  # names of the tools the model called, in order
 
 
 class StreamTap:
@@ -146,6 +147,7 @@ class StreamTap:
         self._first: float | None = None
         self._last: float | None = None
         self._pieces = 0
+        self._tools: dict[Any, str] = {}  # OpenAI streams a call's name once, keyed by its index
         self.r = TapResult()
 
     # ------------------------------------------------------------ feeding
@@ -199,6 +201,7 @@ class StreamTap:
         if "choices" in msg:  # OpenAI style
             for choice in msg.get("choices") or []:
                 part = choice.get("delta") or choice.get("message") or {}
+                self._tool_calls(part.get("tool_calls"))
                 self._piece(part.get("content") if isinstance(part.get("content"), str) else choice.get("text"),
                             part.get("reasoning") or part.get("reasoning_content"), now)
             if usage := msg.get("usage"):
@@ -206,6 +209,7 @@ class StreamTap:
                 self.r.prompt_tokens = usage.get("prompt_tokens", self.r.prompt_tokens)
             return
         message = msg.get("message") or {}
+        self._tool_calls(message.get("tool_calls"))
         self._piece(message.get("content") or msg.get("response"), message.get("thinking") or msg.get("thinking"),
                     now)
         if msg.get("done"):
@@ -213,6 +217,17 @@ class StreamTap:
             self.r.prompt_tokens = msg.get("prompt_eval_count", self.r.prompt_tokens)
             if msg.get("eval_duration"):
                 self.r.eval_ms = msg["eval_duration"] / 1e6
+
+    def _tool_calls(self, calls: Any) -> None:
+        if not isinstance(calls, list):
+            return
+        for i, call in enumerate(calls):
+            if not isinstance(call, dict):
+                continue
+            name = (call.get("function") or {}).get("name")
+            key = call.get("index", call.get("id", f"n{len(self._tools)}-{i}"))
+            if isinstance(name, str) and name and key not in self._tools:
+                self._tools[key] = name
 
     # ------------------------------------------------------------ result
     def finish(self, now: float) -> TapResult:
@@ -228,6 +243,7 @@ class StreamTap:
         self._buf = b""
         r = self.r
         r.text, r.thinking = "".join(self._text), "".join(self._thinking)
+        r.tool_calls = list(self._tools.values())
         if self._first is not None:
             r.ttft_ms = round((self._first - self.started) * 1000, 1)
         if r.eval_count and r.eval_ms:

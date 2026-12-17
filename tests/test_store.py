@@ -150,3 +150,68 @@ def test_changing_system_prompt_keeps_one_thread(tmp_path):
                                                      {"role": "assistant", "content": "a1"},
                                                      {"role": "user", "content": "q2"}], "a2")
     assert again == t and [m.content for m in s.messages(t)] == ["Time 10:00", "q1", "a1", "q2", "a2"]
+
+
+def _u(t):
+    return {"role": "user", "content": t}
+
+
+def _a(t):
+    return {"role": "assistant", "content": t}
+
+
+def test_a_regenerated_reply_stays_in_its_thread(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    t = s.record_external_turn("Open WebUI", "m", [_u("q1")], "a1")
+    assert s.record_external_turn("Open WebUI", "m", [_u("q1"), _a("a1"), _u("q2")], "a2") == t
+    # Regenerate: the same request again, with a new answer.
+    assert s.record_external_turn("Open WebUI", "m", [_u("q1"), _a("a1"), _u("q2")], "a2 again") == t
+    assert [m.content for m in s.messages(t)] == ["q1", "a1", "q2", "a2", "a2 again"]
+    # ...and the conversation can carry on from the regenerated answer.
+    assert s.record_external_turn("Open WebUI", "m", [_u("q1"), _a("a1"), _u("q2"), _a("a2 again"), _u("q3")],
+                                  "a3") == t
+
+
+def test_an_edited_last_message_stays_in_its_thread(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    t = s.record_external_turn("Open WebUI", "m", [_u("q1")], "a1")
+    s.record_external_turn("Open WebUI", "m", [_u("q1"), _a("a1"), _u("q2")], "a2")
+    assert s.record_external_turn("Open WebUI", "m", [_u("q1"), _a("a1"), _u("q2, reworded")], "a2b") == t
+    assert [m.content for m in s.messages(t)][-2:] == ["q2, reworded", "a2b"]
+
+
+def test_agent_tool_steps_stay_in_one_thread(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    ask = [{"role": "system", "content": "You are Cline. Time: 10:00"}, _u("Fix the bug")]
+    t = s.record_external_turn("Cline", "m", ask, "", tool_calls=["read_file"])
+    call = {"role": "assistant", "content": None,
+            "tool_calls": [{"function": {"name": "read_file", "arguments": "{}"}}]}
+    step2 = [{"role": "system", "content": "You are Cline. Time: 10:01"}, _u("Fix the bug"), call,
+             {"role": "tool", "content": "def f(): ..."}]
+    assert s.record_external_turn("Cline", "m", step2, "Fixed it.") == t
+    assert [(m.role, m.content) for m in s.messages(t)] == [
+        ("system", "You are Cline. Time: 10:00"), ("user", "Fix the bug"), ("assistant", "Called tool: read_file"),
+        ("tool", "def f(): ..."), ("assistant", "Fixed it.")]
+    assert len(s.list_threads()) == 1
+
+
+def test_a_new_chat_with_a_familiar_first_message_is_a_new_thread(tmp_path):
+    s = HistoryStore(str(tmp_path / "h.db"))
+    first = s.record_external_turn("curl", "m", [_u("hi")], "Hello!")
+    assert s.record_external_turn("curl", "m", [_u("hi")], "Hey there") != first
+
+
+def test_an_existing_v1_database_is_upgraded(tmp_path):
+    import sqlite3
+    from importlib import resources
+    path = tmp_path / "h.db"
+    db = sqlite3.connect(path)
+    db.executescript(resources.files("colab_bridge.store").joinpath("schema.sql").read_text(encoding="utf-8"))
+    db.execute("PRAGMA user_version = 1")
+    db.execute("INSERT INTO threads(title, source, created_at, updated_at) VALUES ('old', 'ui', 1, 1)")
+    db.commit()
+    db.close()
+    s = HistoryStore(str(path))
+    assert [t.title for t in s.list_threads()] == ["old"]
+    t = s.record_external_turn("curl", "m", [_u("q")], "a")  # uses the new table
+    assert s.record_external_turn("curl", "m", [_u("q"), _a("a"), _u("q2")], "a2") == t

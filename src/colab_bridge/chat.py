@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import httpx
 
 from .backends.base import BackendError, RuntimeGone
+from .catalog.fit import DEFAULT_CONTEXT
 from .proxy.wake import WakeFailed, WakeRefused
 
 if TYPE_CHECKING:
@@ -83,7 +84,8 @@ def thinking_options(model: str | None, capabilities: tuple[str, ...] | list[str
 class ChatEvent:
     """One update for the UI. ``kind`` says which field changed."""
 
-    kind: Literal["status", "thread", "thinking", "content", "done", "error", "retry-pull", "retry-no-think"]
+    kind: Literal["status", "thread", "thinking", "content", "done", "warning", "error", "retry-pull",
+                  "retry-no-think"]
     text: str = ""
     thread_id: int | None = None
     stats: dict[str, Any] = field(default_factory=dict)
@@ -158,6 +160,8 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
                         elif ev.kind == "done":
                             stats, status = ev.stats, 200
                         yield ChatEvent(ev.kind, ev.text, thread_id, ev.stats)
+                        if ev.kind == "done" and (warn := context_warning(ev.stats, opts.num_ctx)):
+                            yield ChatEvent("warning", warn, thread_id)
                 if retry is None:
                     break
                 if retry == "retry-no-think":
@@ -202,6 +206,26 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
                                    status=status or 499, duration_ms=round((time.perf_counter() - started) * 1000, 1),
                                    tok_per_s=stats.get("tok_per_s"), eval_count=stats.get("eval_count"),
                                    kind="chat", thread_id=thread_id, error=error)
+
+
+def context_warning(stats: dict[str, Any], num_ctx: int | None) -> str | None:
+    """Say so when a chat nears or passes its context window.
+
+    Past it, Ollama quietly drops the oldest messages: the model forgets the start of the chat (and the
+    system prompt) without any error. The last reply's prompt plus answer is what the next turn re-sends.
+    """
+    used = (stats.get("prompt_tokens") or 0) + (stats.get("eval_count") or 0)
+    limit = num_ctx or DEFAULT_CONTEXT
+    if not used or not limit:
+        return None
+    label = f"{limit // 1024}k" if limit >= 1024 else str(limit)
+    if used >= 0.98 * limit:
+        return (f"This chat no longer fits the {label}-token context: the model can't see its start any more. "
+                "Raise Context under Parameters, or start a new chat.")
+    if used >= 0.85 * limit:
+        return (f"This chat fills {100 * used / limit:.0f}% of the {label}-token context. Soon the model stops "
+                "seeing its start: raise Context under Parameters, or start a new chat.")
+    return None
 
 
 class _ChatError(Exception):
