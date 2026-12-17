@@ -160,7 +160,7 @@ async def test_stop_cancels_a_start_still_provisioning(tmp_path):
     """Stop (or sleep, or shutdown) must not wait behind a slow create for the lock."""
     mgr, _ = make(FakeBackend(delay=30), tmp_path)
     start = asyncio.create_task(mgr.start("L4"))
-    while mgr.state != S.PROVISIONING:
+    while mgr.state != S.PROVISIONING:  # noqa: ASYNC110 (polling a test double is fine)
         await asyncio.sleep(0)
     await asyncio.wait_for(mgr.stop("user"), 2)
     assert mgr.state == S.DISCONNECTED and mgr.handle is None
@@ -172,7 +172,7 @@ async def test_stop_cancels_a_start_still_provisioning(tmp_path):
 async def test_the_runtime_is_recorded_before_it_is_requested(tmp_path):
     mgr, _ = make(FakeBackend(delay=0.2), tmp_path)
     start = asyncio.create_task(mgr.start("L4"))
-    while mgr.persisted() is None:
+    while mgr.persisted() is None:  # noqa: ASYNC110
         await asyncio.sleep(0.01)
     assert mgr.persisted()["phase"] == "provisioning" and mgr.handle is None  # a crash now still leaves a record
     await start
