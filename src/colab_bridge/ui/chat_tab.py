@@ -335,7 +335,9 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                ui.summarise]
     # One reply at a time, whichever way it was asked for: the GPU's Ollama answers one request at a time anyway,
     # and a retry must not cut a chat while another reply is still being saved into it.
-    one = {"concurrency_id": "chat-reply", "concurrency_limit": 1}
+    # No Gradio progress marks (spinners, timers, frames) on the chat list, message box and context meter:
+    # the reply shows its own progress in the chat (the Thinking spinner) and the Stop button.
+    one = {"concurrency_id": "chat-reply", "concurrency_limit": 1, "show_progress": "hidden"}
     replies = [
         ui.msg.submit(send, [ui.msg, ui.chatbot, ui.thread_id, *settings_in], outputs, **one),
         ui.chatbot.retry(retry, [ui.chatbot, ui.thread_id, *settings_in], outputs, **one),

@@ -398,6 +398,11 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .secondary-wrap, .secondary-wrap input, .secondary-wrap + .icon-wrap { cursor: pointer !important; }
 .secondary-wrap input:focus:not([readonly]) { cursor: text !important; }
 .secondary-wrap input[readonly] { caret-color: transparent; user-select: none; -webkit-user-select: none; }
+/* Gradio outlines every output of a running event in the accent colour. A chat reply writes to the
+   chat, the message box, the chat list and the context meter, so four copper frames flashed up while
+   a model thought, half of them cut off by scrolling. The reply has its own signs (the Thinking
+   spinner, the Stop button), so the frames go, everywhere. */
+.wrap.generating { border-color: transparent !important; }
 /* Clicking a pill, a step or a chat quickly mustn't select its text. */
 label:has(> input[type="radio"]), label:has(> input[type="checkbox"]) { user-select: none; -webkit-user-select: none; }
 .cb-composer textarea { background: transparent !important; box-shadow: none !important; border: 0 !important;
