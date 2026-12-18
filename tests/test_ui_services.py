@@ -115,6 +115,8 @@ async def test_gpu_cards_show_decimal_memory_and_eligibility(make_ctrl):
 def test_gpu_labels_name_their_strength(make_ctrl):
     ctrl = make_ctrl()
     assert views.gpu_choice_label(ctrl.catalog.gpu("L4")) == "L4 · Standard · ~3 units/h"
+    assert views.gpu_choice_label(ctrl.catalog.gpu("G4")) == "G4 (RTX PRO 6000) · Very strong · ~7.8 units/h"
+    assert views.gpu_choice_label(ctrl.catalog.gpu("A100")) == "A100 (40/80 GB) · Strong · ~11 units/h"
     choices = dict(views.variant_choices(ctrl))
     assert choices["T4 · Basic"] == "T4" and choices["A100-80 · Very strong"] == "A100-80"
     assert views.grade_meter(2).count('class="on"') == 2
@@ -256,7 +258,7 @@ async def test_new_sign_in_reloads_gpus_and_clears_signed_out(make_ctrl, tmp_pat
     ctrl = make_ctrl(backend=backend, accelerator="L4")
     ctrl.runtime.sm.to(S.AUTH_EXPIRED, "Not signed in to Google")
 
-    assert await accelerator_choices(ctrl) == ([("Auto (best available)", "auto")], "auto")
+    assert await accelerator_choices(ctrl) == ([("Auto (L4 first)", "auto")], "auto")
     assert await ctrl.refresh_sign_in() is False  # nothing changed: no reload, no Google call
 
     adc.write_text('{"type": "authorized_user"}')  # signed in, here or with gcloud in a terminal
@@ -268,7 +270,7 @@ async def test_new_sign_in_reloads_gpus_and_clears_signed_out(make_ctrl, tmp_pat
 
     adc.unlink()  # signed out
     assert await ctrl.refresh_sign_in() is True
-    assert backend.forgets == 2 and await accelerator_choices(ctrl) == ([("Auto (best available)", "auto")], "auto")
+    assert backend.forgets == 2 and await accelerator_choices(ctrl) == ([("Auto (L4 first)", "auto")], "auto")
 
 
 async def test_sign_in_change_keeps_a_running_gpu_state(make_ctrl, tmp_path, monkeypatch):
@@ -279,6 +281,27 @@ async def test_sign_in_change_keeps_a_running_gpu_state(make_ctrl, tmp_path, mon
     adc.write_text("{}")
     assert await ctrl.refresh_sign_in() is True
     assert ctrl.runtime.ready  # only a stale "Signed out" is cleared, never a running GPU
+
+
+async def test_apply_guide_gpu_selects_eligible_gpu_when_idle(make_ctrl):
+    from colab_bridge.backends.fake import FakeBackend
+    from colab_bridge.ui.guide_tab import apply_guide_gpu
+
+    backend = FakeBackend(eligible=("L4", "A100"))
+    ctrl = make_ctrl(backend=backend, accelerator="auto")
+
+    # Selecting an eligible variant updates the saved accelerator to its tier.
+    assert await apply_guide_gpu(ctrl, "A100-80") == "A100"
+    assert ctrl.settings.accelerator == "A100"
+
+    # Ineligible GPUs are ignored so we don't try to start an unavailable tier.
+    assert await apply_guide_gpu(ctrl, "H100") is None
+    assert ctrl.settings.accelerator == "A100"
+
+    # While a GPU is already running, switching tabs/models does not overwrite the setting.
+    await ctrl.start_runtime("A100")
+    assert await apply_guide_gpu(ctrl, "L4") is None
+    assert ctrl.settings.accelerator == "A100"
 
 
 async def test_context_meter_reads_the_last_reply(make_ctrl):
@@ -296,3 +319,23 @@ def test_think_choices_and_default():
     assert views.think_choices(["low", "medium", "high"])[0] == ("Think: low", "low")
     assert views.think_default(["low", "medium", "high"]) == "medium"
     assert views.think_default(["off", "on"], "off") == "off" and views.think_default([]) is None
+
+
+async def test_pull_status_tracks_lifecycle_and_loaded_model(make_ctrl):
+    from colab_bridge.runtime.state import RuntimeState as S
+
+    ctrl = make_ctrl()
+    assert views.pull_status_md(ctrl, "qwen3:8b") == ""
+    ctrl.runtime.sm.to(S.PROVISIONING, "Requesting L4")
+    assert "Starting GPU" in views.pull_status_md(ctrl, "qwen3:8b")
+    ctrl.runtime.sm.to(S.INSTALLING, "Installing Ollama")
+    assert "Installing Ollama" in views.pull_status_md(ctrl, "qwen3:8b")
+    ctrl.runtime.sm.to(S.PULLING, "qwen3:8b · 42% of 5.2 GB")
+    assert "42% of 5.2 GB" in views.pull_status_md(ctrl, "qwen3:8b")
+    ctrl.runtime.sm.to(S.ERROR, "capacity full")
+    assert views.pull_status_md(ctrl, "qwen3:8b").startswith("⚠")
+
+    ctrl2 = make_ctrl()
+    await ctrl2.start_runtime("L4")
+    assert "loaded and ready" in views.pull_status_md(ctrl2, "qwen3:8b")
+    assert "switch to" in views.pull_status_md(ctrl2, "qwen3-coder:30b")

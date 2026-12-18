@@ -65,7 +65,14 @@ def header_html(snap: Snapshot, *, auto_start: bool) -> str:
     if grade:
         gpu += f' <span class="cb-dim">· {E(grade)}</span>'
     m = snap.metrics
-    vram = f"{m.vram_used_gb:.1f} / {m.vram_total_gb:.0f} GB" if m and m.vram_total_gb else "-"
+    if m and m.vram_total_gb:
+        vram_pct = min(100.0, 100.0 * m.vram_used_gb / m.vram_total_gb)
+        vram_cls = " full" if vram_pct >= 95 else (" warn" if vram_pct >= 85 else "")
+        vram = (f'{m.vram_used_gb:.1f} / {m.vram_total_gb:.0f} GB'
+                f'<span class="cb-vram-bar{vram_cls}" aria-hidden="true">'
+                f'<i style="width:{vram_pct:.1f}%"></i></span>')
+    else:
+        vram = "-"
     tok = f"{snap.last_tok_s:.1f} tok/s" if snap.last_tok_s else "-"
     session = fmt_duration(snap.session_seconds) if snap.session_started else "-"
     used = snap.extra.get("session_units")
@@ -106,6 +113,41 @@ def header_html(snap: Snapshot, *, auto_start: bool) -> str:
     )
 
 
+def pull_status_md(ctrl: AppController, selected_model: str | None = None) -> str:
+    """Live status line under the chat composer: GPU startup, download progress, or loaded model."""
+    st = ctrl.runtime.state
+    detail = safe_md(ctrl.runtime.sm.detail)
+    sel = (selected_model or "").strip()
+    if st is S.DISCONNECTED:
+        return ""
+    if st is S.QUEUED:
+        return f"Waiting for a Colab GPU{f' ({detail})' if detail else ''} — no compute units spent while waiting."
+    if st is S.PROVISIONING:
+        return f"Starting GPU{f': {detail}' if detail else '…'}"
+    if st is S.INSTALLING:
+        return f"Installing Ollama on the GPU{f': {detail}' if detail else '…'}"
+    if st is S.PULLING:
+        return f"Downloading **{detail}**…" if detail else "Downloading model…"
+    if st is S.STOPPING:
+        return "Stopping and releasing the GPU…"
+    if st is S.READY:
+        loaded = ctrl.metrics.loaded_models if ctrl.metrics else ()
+        active = (loaded[0] if loaded else None) or ctrl.runtime.model
+        gpu = ctrl.runtime.handle.gpu_name if ctrl.runtime.handle else ""
+        on_gpu = f" on {safe_md(gpu)}" if gpu else ""
+        if active and (not sel or sel == active):
+            return f"**{safe_md(active)}** is loaded and ready{on_gpu}."
+        if active and sel:
+            return (f"Loaded: **{safe_md(active)}**{on_gpu} · Click **Download model** or send a message to "
+                    f"switch to **{safe_md(sel)}**.")
+        if sel:
+            return f"GPU ready{on_gpu} · Send a message or click **Download model** to load **{safe_md(sel)}**."
+        return f"GPU ready{on_gpu}."
+    if st in (S.ERROR, S.RECLAIMED, S.AUTH_EXPIRED):
+        return f"⚠ {detail or STATE_STYLE[st][0]}"
+    return ""
+
+
 # ---------------------------------------------------------------------------- model cache
 
 def cache_status_html(st: CacheStatus | None, note: str = "") -> str:
@@ -133,9 +175,14 @@ def health_html(checks: list[Check]) -> str:
         f'<span class="cb-hnote">{E(c.note)}</span></li>' for c in checks)
     bad = sum(c.level == "bad" for c in checks)
     warn = sum(c.level == "warn" for c in checks)
+    level = "bad" if bad else ("warn" if warn else "ok")
     summary = (f"{bad} problem{'s' if bad != 1 else ''}" if bad else
                f"{warn} thing{'s' if warn != 1 else ''} to watch" if warn else "All good")
-    return f'<p class="cb-hsum">{E(summary)}</p><ul class="cb-health" role="list">{rows}</ul>'
+    checked = time.strftime("%H:%M:%S")
+    return (f'<div class="cb-hhead"><p class="cb-hsum cb-hsum-{level}">'
+            f'<span class="cb-hdot" aria-hidden="true"></span>{E(summary)}</p>'
+            f'<span class="cb-htime">Checked {checked}</span></div>'
+            f'<ul class="cb-health" role="list">{rows}</ul>')
 
 
 # ---------------------------------------------------------------------------- brand
@@ -154,11 +201,24 @@ def brand_svg(title: str = "", uid: str = "a") -> str:
         'stroke-width="6.4" stroke-linecap="round"/></svg>')
 
 
+STARTER_PROMPTS: tuple[tuple[str, str], ...] = (
+    ("Explain a concept", "Explain how KV cache quantization affects LLM memory and speed, in plain language."),
+    ("Write & review code", "Write a clean Python async rate limiter using a token bucket, with type hints and usage."),
+    ("Summarise notes", "Help me distil these rough notes into clear action items and key decisions:\n\n"),
+)
+
+
 def empty_chat_html() -> str:
+    chips = "".join(
+        f'<button type="button" class="cb-starter" data-prompt="{E(prompt)}">{E(label)}</button>'
+        for label, prompt in STARTER_PROMPTS)
     return ('<div class="cb-empty"><img src="/cb-static/mark.png" alt="" width="44" height="44">'
             "<h2>Chat with your Colab GPU</h2>"
             "<p>Send a message and the GPU starts by itself, usually in 2 to 4 minutes. "
-            "Choose the model and how much it thinks just above the message box.</p></div>")
+            "Choose the model and how much it thinks just above the message box.</p>"
+            f'<div class="cb-starters" role="group" aria-label="Suggested prompts">{chips}</div>'
+            '<div class="cb-hints"><span><kbd>Ctrl</kbd>+<kbd>K</kbd> Search chats</span>'
+            '<span><kbd>Alt</kbd>+<kbd>N</kbd> New chat</span></div></div>')
 
 
 def context_used(ctrl: AppController, thread_id: int | None) -> int:
@@ -176,7 +236,7 @@ def context_meter_html(ctrl: AppController, thread_id: int | None, num_ctx: int 
     limit = int(num_ctx or DEFAULT_CONTEXT)
     used = context_used(ctrl, thread_id)
     pct = min(100.0, 100 * used / limit) if limit else 0.0
-    warn = " warn" if pct >= 80 else ""
+    warn = " warn full" if pct >= 95 else (" warn" if pct >= 80 else "")
     if not used:
         note = "Nothing sent yet"
     elif used >= 0.98 * limit:
@@ -215,9 +275,18 @@ def grade_meter(grade: int) -> str:
 
 
 def gpu_choice_label(tier: GpuTier) -> str:
-    """Sidebar GPU list entry: 'L4 · Standard · ~3 units/h'."""
+    """Sidebar GPU list entry: 'L4 · Standard · ~3 units/h', 'G4 (RTX PRO 6000) · ...', 'A100 (40/80 GB) · ...'."""
+    name = tier.accelerator
+    short = tier.display.removeprefix("NVIDIA ").strip()
+    if short != name:
+        extra = short.replace(f"({name})", "").strip()
+        if extra and extra != name:
+            name = f"{name} ({extra})"
+    if len(tier.variants) > 1:
+        sizes = "/".join(str(v.vram_mib // 1024) for v in tier.variants)
+        name = f"{name} ({sizes} GB)"
     grade = f" · {tier.grade_label}" if tier.grade_label else ""
-    return f"{tier.display.removeprefix('NVIDIA ')}{grade} · ~{tier.units_per_hour:g} units/h"
+    return f"{name}{grade} · ~{tier.units_per_hour:g} units/h"
 
 
 def variant_choices(ctrl: AppController) -> list[tuple[str, str]]:
@@ -303,7 +372,7 @@ def _num(cell: str) -> float:
         return 0.0
 
 
-def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
+def gpu_cards_html(ctrl: AppController, eligible: set[str] | None, selected: str | None = None) -> str:
     snap_bal = ctrl.balance
     running = ctrl.runtime.handle.accelerator if ctrl.runtime.handle else None
     cards = []
@@ -318,8 +387,12 @@ def gpu_cards_html(ctrl: AppController, eligible: set[str] | None) -> str:
             badge = '<span class="cb-chip cb-dim">not on your plan</span>'
         elif running == tier.accelerator:
             badge = '<span class="cb-chip cb-ok-chip">running</span>'
+        sel_cls = " cb-card-selected" if selected == key else ""
+        pressed = "true" if selected == key else "false"
         cards.append(
-            f'<div class="cb-card"><div class="cb-card-title" title="{E(v.gpu_name)}">{E(key)} {badge}</div>'
+            f'<div class="cb-card{sel_cls}" data-gpu-key="{E(key)}" role="button" tabindex="0" '
+            f'aria-pressed="{pressed}" title="Show models for {E(key)}">'
+            f'<div class="cb-card-title" title="{E(v.gpu_name)}">{E(key)} {badge}</div>'
             f'<div class="cb-grade">{grade_meter(v.grade)}<span>{E(v.grade_label)}</span></div>'
             '<dl class="cb-card-facts">'
             f"<dt>Memory</dt><dd>{v.vram_label}</dd><dt>Bandwidth</dt><dd>{v.bandwidth_gbs:,.0f} GB/s</dd>"
@@ -483,6 +556,8 @@ def safe_md(text: str | None) -> str:
     so ``#include <stdio.h>`` still reads right.
     """
     text = text or ""
+    if "<" not in text and "![" not in text and "](" not in text:
+        return text
     mask = _code_mask(text)
     out, i = [], 0
     while i < len(text):
@@ -533,9 +608,11 @@ def user_turn_at(ctrl: AppController, thread_id: int, index: Any) -> int | None:
 def requests_rows(ctrl: AppController, limit: int = 200) -> list[list[Any]]:
     rows = []
     for r in ctrl.store.recent_requests(limit):
+        tok = r.get("tok_per_s")
+        tok_s = f"{tok:.1f}" if isinstance(tok, (int, float)) else (tok or "")
         rows.append([time.strftime("%H:%M:%S", time.localtime(r["at"])), r.get("client") or "",
                      f'{r["method"]} {r["path"]}', r.get("model") or "", r.get("eval_count") or "",
-                     r.get("tok_per_s") or "", r.get("status") or "", r.get("error") or ""])
+                     tok_s, r.get("status") or "", r.get("error") or ""])
     return rows
 
 

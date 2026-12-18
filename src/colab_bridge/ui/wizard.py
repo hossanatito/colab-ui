@@ -56,7 +56,8 @@ def status_md(wiz: GcloudWizard, account: str | None, project: str | None, ctrl:
                  + row(adc.usable, ("App access approved" + quota) if adc.usable else "App access not approved yet")
                  + "</ul>")
     if adc.usable and adc.quota_project:
-        parts.append("<p><b>All set.</b> Pick a GPU in the Colab GPU card and press Start GPU.</p>")
+        parts.append('<div class="cb-callout cb-callout-ok"><b>All set.</b> Pick a GPU in the Colab GPU card and '
+                     "press Start GPU.</div>")
     return "".join(parts)
 
 

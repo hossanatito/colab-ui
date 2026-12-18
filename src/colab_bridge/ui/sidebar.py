@@ -32,6 +32,12 @@ def _accel_value(ctrl: AppController) -> str:
     return ctrl.settings.accelerator
 
 
+def auto_label(ctrl: AppController) -> str:
+    """Dropdown label for Auto, naming whichever GPU it tries first."""
+    first = next((a for a in ctrl.settings.auto_preference if a), None)
+    return f"Auto ({first} first)" if first else "Auto"
+
+
 def build(ctrl: AppController, ui: SimpleNamespace, page: str) -> None:
     """The rail's panels. Call inside the rail column."""
     with gr.Column(elem_classes="cb-panel"):
@@ -43,7 +49,7 @@ def build(ctrl: AppController, ui: SimpleNamespace, page: str) -> None:
     with gr.Column(elem_classes=["cb-panel", "cb-gpu"]):
         gr.HTML(GPU_HEAD_HTML)
         # Hidden while a GPU runs (button_states): it can't be changed then, and the top bar names the card.
-        ui.accel = gr.Dropdown(label="GPU", show_label=False, choices=[("Auto (best available)", "auto")],
+        ui.accel = gr.Dropdown(label="GPU", show_label=False, choices=[(auto_label(ctrl), "auto")],
                                value=_accel_value(ctrl), interactive=True, container=False,
                                filterable=False)
         # One of the two shows at a time (button_states): one clear action for the GPU's state.
@@ -80,14 +86,16 @@ def _wait_value(minutes: int) -> int:
 
 
 async def accelerator_choices(ctrl: AppController) -> tuple[list[tuple[str, str]], str]:
-    """The GPU dropdown: Auto, then each GPU type the account can use; and the value to select."""
+    """The GPU dropdown: Auto, then each eligible GPU type in catalog order; and the value to select."""
     opts = await ctrl.accelerator_options()
-    choices = [("Auto (best available)", "auto")]
-    for o in opts:
-        if o.eligible and o.accelerator != "NONE":
-            tier = ctrl.catalog.gpu(o.accelerator)
-            label = views.gpu_choice_label(tier) if tier else o.accelerator
-            choices.append((label, o.accelerator))
+    order = {k: i for i, k in enumerate(ctrl.catalog.gpus)}
+    eligible = sorted((o for o in opts if o.eligible and o.accelerator != "NONE"),
+                      key=lambda o: (order.get(o.accelerator, len(order)), o.accelerator))
+    choices = [(auto_label(ctrl), "auto")]
+    for o in eligible:
+        tier = ctrl.catalog.gpu(o.accelerator)
+        label = views.gpu_choice_label(tier) if tier else o.accelerator
+        choices.append((label, o.accelerator))
     value = ctrl.settings.accelerator if any(c[1] == ctrl.settings.accelerator for c in choices) else "auto"
     return choices, value
 
@@ -103,12 +111,19 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     def presets_for(value: str) -> Any:
         return gr.update(choices=views.preset_choices(ctrl, ctrl.gpu_variant(value)))
 
-    def on_accel(value: str) -> Any:
+    def guide_key_for(value: str) -> Any:
+        v = ctrl.gpu_variant(value)
+        for key, _tier, var in views.variant_columns(ctrl):
+            if var == v:
+                return gr.update(value=key)
+        return gr.update()
+
+    def on_accel(value: str) -> tuple[Any, Any]:
         if value:  # only a choice the user made is saved: a list refilled while signed out mustn't overwrite it
             ctrl.update_settings(accelerator=value)
-        return presets_for(value)
+        return presets_for(value), guide_key_for(value)
 
-    ui.accel.input(on_accel, ui.accel, ui.model)
+    ui.accel.input(on_accel, ui.accel, [ui.model, ui.guide_gpu])
     ui.accel.change(presets_for, ui.accel, ui.model)
 
     async def start(accel: str, model: str, num_ctx: int | None) -> None:

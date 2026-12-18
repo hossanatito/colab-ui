@@ -50,3 +50,25 @@ def test_safe_md_leaves_code_alone():
 ])
 def test_safe_md_never_takes_html_for_code(payload):
     assert "<img" not in views.safe_md(payload) and "<svg" not in views.safe_md(payload)
+
+
+def test_safe_md_fast_path_preserves_plain_text():
+    plain = "Hello world! This is a normal streaming chunk with numbers 123 and punctuation."
+    assert views.safe_md(plain) == plain
+
+
+def test_empty_chat_has_starter_prompts():
+    out = views.empty_chat_html()
+    assert "cb-starter" in out and "data-prompt=" in out and "Ctrl" in out
+
+
+def test_tail_log_reads_last_lines_of_large_file(tmp_path, monkeypatch):
+    from colab_bridge.ui import logs_tab
+
+    monkeypatch.setattr(logs_tab, "logs_dir", lambda: tmp_path)
+    big = tmp_path / "bridge.log"
+    big.write_text("".join(f"line {i:06d} " + ("x" * 80) + "\n" for i in range(4000)), encoding="utf-8")
+    out = logs_tab.tail_log(lines=10, max_bytes=4096)
+    got = out.strip().splitlines()
+    assert len(got) == 10
+    assert got[0].startswith("line 003990") and got[-1].startswith("line 003999")

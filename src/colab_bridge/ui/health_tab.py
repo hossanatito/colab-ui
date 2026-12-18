@@ -16,11 +16,11 @@ if TYPE_CHECKING:
 
 def build(ctrl: AppController, ui: SimpleNamespace) -> None:
     with gr.Column(elem_classes="cb-panel"):
-        with gr.Row(equal_height=True):
+        with gr.Row(equal_height=True, elem_classes="cb-row-head"):
             gr.HTML('<p class="cb-h">Health</p><p class="cb-sub">Each part between this PC and Ollama on the GPU. '
                     "Updates every few seconds.</p>")
             ui.health_check = gr.Button("Check now", size="sm", scale=0, min_width=110)
-        ui.health_html = gr.HTML("")
+        ui.health_html = gr.HTML('<p class="cb-sub">Checking…</p>')
 
 
 def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
