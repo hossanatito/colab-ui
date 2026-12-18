@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance (PRs #2–#9, §6–§10): a dashboard redesign and thinking levels, review fixes, new features, Windows polish, read-only pickers and a starting page. The real-Colab check run on Windows passed (December 2026, §11.1). **What's left is in §11:** nothing required, only known limits kept on purpose; no further features are planned · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance (PRs #2–#11, §6–§11): a dashboard redesign and thinking levels, review fixes, new features, Windows polish, read-only pickers and a starting page, then a security review with speed-ups. The real-Colab check run on Windows passed (December 2026, §12.1). **What's left is in §12:** nothing required, only known limits kept on purpose; no further features are planned · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -318,7 +318,7 @@ Last resort: the agent stops Ollama and ends the busy cell, so Colab's ~90 min i
 ## 6. After acceptance (December 2026)
 
 Merged in PR #2, after Phase 5. Built and tested against `FakeBackend` (215 tests, plus browser checks at
-1440, 1024 and 390 px in light and dark), then checked on real Colab (§11.1).
+1440, 1024 and 390 px in light and dark), then checked on real Colab (§12.1).
 
 **Dashboard layout** (replaces the 3A shell):
 - **Left rail:** logo, **New chat**, a page menu (Chat, GPUs & Models, API & Logs, Setup) that drives the
@@ -356,7 +356,7 @@ dot), the shortcut `.ico` and the favicon, and as matching SVG in the dashboard.
 ## 7. Features after the review (December 2026)
 
 Merged in PR #6. Built and tested against `FakeBackend` and a stand-in Drive API (321 tests, plus browser checks), then
-checked on real Colab and real Google Drive (§11.1).
+checked on real Colab and real Google Drive (§12.1).
 
 - **Waiting for a GPU:** when every GPU is full, *Auto* keeps retrying (8, 15, 25, 30 s, then every
   minute) up to the *keep trying for* setting (30 min by default; 3 min to *Until I stop*). An optional hourly
@@ -417,7 +417,7 @@ Merged in PRs #4 and #5, between §6 and §7. A full review of the app; each fix
 ## 9. Windows polish (December 2026)
 
 Merged in PR #7. Built and tested against `FakeBackend` (331 tests, plus browser checks in light and dark), then checked on
-real Windows with real Colab (§11.1).
+real Windows with real Colab (§12.1).
 
 - **No console windows:** Setup's gcloud commands start with `CREATE_NO_WINDOW`. A command that times out or is abandoned is
   ended with what it started (`taskkill /T`), since it can no longer be closed by hand.
@@ -457,13 +457,60 @@ in light and dark, windows 330–800 px tall).
 - **Faster start.** Gradio, most of the start-up time (2.1 of 3.2 s here, more on a cold Windows start), is imported in a
   background thread while the app checks Colab for a leftover GPU and starts the local API.
 
-## 11. What's left
+## 11. Security review and speed-ups (December 2026)
+
+Merged in PR #11. Four reviewers read the app in parallel (local API, dashboard, Colab and the VM, performance); each finding
+was checked against the code before it was fixed. Also: `pip-audit` (no known vulnerabilities in 108 packages) and `bandit`
+(two false positives). 359 tests, plus a browser check on `FakeBackend`.
+
+**Security**
+- **Chat rendering.** `views.safe_md` was rewritten around a strict code mask (fences only at indent 0–3, single-line code
+  spans, nothing taken as code after a link's `](` or in a URL), so a model's reply can't get HTML or a remote image into the
+  page. Fuzzed against markdown-it: 0 leaks in 300,000 cases; the old version leaked in 11%.
+- **Dashboard headers.** Every response carries a Content-Security-Policy (`frame-ancestors 'none'`, images and media from the
+  app only), `X-Frame-Options: DENY`, `nosniff` and `no-referrer`; a frame request from another site gets a 403. Uploads are
+  capped at 20 MB. A script CSP isn't possible: Gradio's page has five inline scripts.
+- **Errors** shown in the dashboard are HTML-escaped (`views.err`).
+- **Local API.** A malformed Host header is a 403, not a 500. Refused requests are logged in full 20 a minute, then counted, so
+  a page firing thousands can't push the real lines out of the log. Request bodies over 1 MB are inspected off the event loop.
+- **GPU cost.** Stop also cancels a start waiting behind another one (`_stops`). A start's leftover runtimes are kept on record
+  and swept in the background, rather than forgotten. Pull and warm-up have timeouts (5 minutes of silence; 15 minutes), so a
+  dead tunnel can't leave a billed GPU *Pulling* for good. The session unit cap counts from when the GPU is assigned
+  (`RuntimeManager.on_provisioned`), so it covers the model download too.
+- **Drive cache job.** Model names and layer digests are checked (`NAME_PART`, `sha256:<64 hex>`) before they become paths on
+  the VM, so a doctored manifest can't write outside Ollama's models folder.
+- **Dead-man's switch.** The heartbeat sends the token's time left (`token_expires_in`), counted on the VM's clock, so a PC
+  clock that is off can't push the switch past the token's expiry.
+
+**Speed**
+- **Start-up.** The check for a GPU left running only blocks when one is on record; otherwise the account is checked in the
+  background, and only reported. FastAPI (used only by the simulated GPU) is imported lazily: start-up imports went from 0.6 s
+  to 0.35 s. Here, the starting page answered after 0.7 s and the dashboard after 4.1 s.
+- **Setup's gcloud check** runs when Setup is opened (or is the first page), not on every page load; its two gcloud calls run
+  at once.
+- **Chat.** Replies reach the browser in 50 ms batches, not per token (each update re-escaped the whole reply). Images are
+  encoded in a worker thread. The context meter reads one row (`HistoryStore.last_context`).
+- **History.** One transaction per saved API turn, and `synchronous = NORMAL` under WAL (safe against corruption; skips the
+  wait for the disk on each commit).
+- **Health** refreshes only while it's on screen. After a sign-in change, every open tab reloads its GPU list
+  (`sign_in_generation`), not only the first.
+- Stream capture splits each chunk once; dead code removed (`installed_models`, `release_orphans`, `benchmarks`,
+  `conversation_hash`).
+
+**Left as is:** the two known limits below (no key on the tunnel's local port, no dashboard login); saving an API turn still
+runs on the event loop (now one quick commit); the per-thread message counts (indexed, cheap); the unused `prefix_hash` column
+(dropping it needs a migration on every install).
+
+**CI.** Merging two pull requests seconds apart cancelled the first merge's run on main (the runs shared one concurrency
+group). Each push to main now has its own group; only a pull request's newer push cancels its older run.
+
+## 12. What's left
 
 Nothing required. The real-Colab check run passed, and the feature set is complete as it stands: the ideas left over from
 the review (a spending view, per-app API keys, scheduled start and stop, shared benchmarks) were dropped by choice. What
 remains is limits kept on purpose.
 
-### 11.1 Check run on real Colab and Windows: passed
+### 12.1 Check run on real Colab and Windows: passed
 
 Run by the owner on Windows with the real Google account (December 2026). All 13 checks passed, so everything from §6–§9
 now works outside the fakes as well. The checks were:
@@ -496,10 +543,11 @@ now works outside the fakes as well. The checks were:
     machine restores it and reaches Ready faster than a download.
 13. Attach an image to Gemma 4 or Qwen 3.6: the reply describes it.
 
-PR #9 came after this run. It needs no units to check: in normal use, the starting page should show when the app is
-opened from the shortcut, and dropdown lists should open against their box. Report anything that doesn't.
+PRs #9 and #11 came after this run. They need no units to check: in normal use, the starting page should show when the app
+is opened from the shortcut, dropdown lists should open against their box, and a model download, chat and Stop should work as
+before. Report anything that doesn't.
 
-### 11.2 Known limits, kept on purpose
+### 12.2 Known limits, kept on purpose
 
 | Limit | Why it stays (or what would change it) |
 |---|---|
@@ -514,3 +562,5 @@ opened from the shortcut, and dropdown lists should open against their box. Repo
 | Tool messages in an imported agent chat are sent to the model as-is when it's continued in the dashboard | Rare; converting them would need each client's tool format |
 | The Model picker lists only catalog models that fit the GPU | Any other tag goes in *Another Ollama model* on GPUs & Models |
 | A branch push without a pull request doesn't run CI | CI runs on PRs and on main; start it from the Actions tab if needed |
+| The SSH tunnel's local port is a plain Ollama port on 127.0.0.1, with no key | Another program on the PC could use the GPU while it runs. Closing it means a custom transport over SSH channels, which needs real Colab to test |
+| The dashboard has no login | Any program or user on the PC can open 127.0.0.1:7860. A launch-token cookie would close it |
