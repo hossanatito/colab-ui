@@ -8,8 +8,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-concurrency:  # a newer push to the same pull request cancels the older run
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+# A newer push to a pull request cancels its older run. Each push to main has its own group (its commit),
+# so merging two pull requests seconds apart doesn't cancel the first merge's run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
