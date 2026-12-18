@@ -70,7 +70,11 @@ def deadman():
         limit = hb.get("deadman_seconds") or 0
         # The token in the file is the only way to delete ourselves; with a long limit it would expire
         # first. So act a little before it does, but never within 3 minutes of the last heartbeat.
-        left = (hb.get("token_expires_at") or 0) - os.path.getmtime(hb_path)
+        # Counted from when the file was written, on this VM's clock (the PC's clock may be off).
+        if hb.get("token_expires_in") is not None:
+            left = hb["token_expires_in"]
+        else:
+            left = (hb.get("token_expires_at") or 0) - os.path.getmtime(hb_path)
         if limit and left > 0:
             limit = min(limit, max(180, left - 120))
         if limit and age > limit and now - last_attempt > 60:

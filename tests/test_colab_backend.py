@@ -213,6 +213,7 @@ async def test_provision_starts_agent_and_tunnel():
     hb = json.loads(rt.files[f"{REL_DIR}/heartbeat.json"])
     assert hb["deadman_seconds"] == 720 and hb["token"] == TOKEN and hb["runtime_name"] == "runtimes/rt-1"
     assert hb["quota_project"] == "gc-labs-test" and hb["token_expires_at"] > time.time()
+    assert 0 < hb["token_expires_in"] <= 3600  # counted on the VM's clock, not the PC's
     assert handle.runtime_id == "rt-1" and handle.gpu_name == "NVIDIA L4" and handle.vram_total_gb == 24.2
     assert handle.extra["ollama_version"] == "0.40.22"
     states = [s for s, _ in seen]

@@ -376,9 +376,11 @@ class ColabBackend:
 
     async def _write_heartbeat(self, rt: Any) -> None:
         narrow = await self.creds.narrow_token()
+        # The token's life is sent as seconds from now as well: the VM's clock and this PC's may disagree,
+        # and the switch must act while the token still works.
         body = {"deadman_seconds": int(self.settings.deadman_minutes) * 60, "token": narrow.token,
-                "token_expires_at": narrow.expires_at, "quota_project": self.creds.quota_project,
-                "runtime_name": rt.name}
+                "token_expires_at": narrow.expires_at, "token_expires_in": int(narrow.expires_at - time.time()),
+                "quota_project": self.creds.quota_project, "runtime_name": rt.name}
         await self._upload(rt, json.dumps(body), f"{REL_DIR}/heartbeat.json")
 
     async def _refresh_proxy_token(self, rt: Any) -> None:

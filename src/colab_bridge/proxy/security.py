@@ -53,7 +53,10 @@ def host_name(host_header: str | None) -> str:
     """'localhost:11434' -> 'localhost'; '[::1]:11434' -> '::1'."""
     if not host_header:
         return ""
-    return (urlsplit(f"//{host_header}").hostname or "").lower()
+    try:
+        return (urlsplit(f"//{host_header}").hostname or "").lower()
+    except ValueError:  # "[::1" and the like: not a host we serve (a 403, not a crash)
+        return ""
 
 
 def normalise_origin(origin: str) -> str:

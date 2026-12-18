@@ -10,6 +10,8 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+import gradio as gr
+
 from .. import attachments
 from ..catalog.catalog import GRADE_MAX, GpuTier, GpuVariant
 from ..catalog.fit import CONTEXT_CHOICES, DEFAULT_CONTEXT, FitVerdict
@@ -161,12 +163,7 @@ def empty_chat_html() -> str:
 
 def context_used(ctrl: AppController, thread_id: int | None) -> int:
     """Tokens the chat's next turn re-sends: the last reply's prompt plus its answer (0 if unknown)."""
-    if thread_id is None:
-        return 0
-    for m in reversed(ctrl.store.messages(thread_id)):
-        if m.role == "assistant" and (m.prompt_tokens or m.eval_count):
-            return (m.prompt_tokens or 0) + (m.eval_count or 0)
-    return 0
+    return 0 if thread_id is None else ctrl.store.last_context(thread_id)
 
 
 def needs_summary(ctrl: AppController, thread_id: int | None, num_ctx: int | None) -> bool:
@@ -368,9 +365,113 @@ def thread_choices(ctrl: AppController, search: str = "") -> list[tuple[str, int
     return out
 
 
-# Code fences (closed or still streaming) and inline code: Markdown shows these literally, so they're kept.
-_CODE = re.compile(r"(```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`)", re.S)
+# What counts as code. The chat's Markdown renderer shows code literally, so ``<`` is left alone there and
+# escaped everywhere else. Getting this wrong one way only over-escapes (a "&lt;" shows in odd code); the
+# other way lets HTML through, so every rule below errs towards "not code" when the renderer might disagree.
+_FENCE_OPEN = re.compile(r"( {0,3})(`{3,}(?=[^`]*$)|~{3,})")  # backtick fences take no backticks after them
 _BAD_LINK = re.compile(r"\]\(\s*<?\s*(?:javascript|vbscript|data)\s*:", re.I)
+# A bare URL (www.x.com/`...) runs to the next space, so the renderer links a backtick inside one.
+_URLISH = re.compile(r"www\.|://", re.I)
+_ESCAPABLE = set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _code_mask(text: str) -> list[bool]:
+    """Per character: True where the renderer certainly shows it as code."""
+    mask = [False] * len(text)
+    pos = 0
+    fence: tuple[str, int, int] | None = None  # (char, length, indent) of the open fence
+    fences_ok = True  # stops trusting fences once their end is ambiguous (see below)
+    pending_tick = False  # an unpaired backtick run earlier in this paragraph
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        start, pos = pos, pos + len(line)
+        if fence is not None:
+            char, n, k = fence
+            stripped = body.strip()
+            # Generous on purpose: any line the renderer might take as the closer ends the code here.
+            closes = _indent(body) <= k + 3 and stripped[:n] == char * n and not stripped.strip("`~")
+            if closes:
+                fence, pending_tick = None, False
+                fences_ok = _indent(body) >= k  # a closer left of the opener: in a list, it opens a new fence
+                for i in range(start, pos):
+                    mask[i] = True
+                continue
+            if body.strip() and _indent(body) < k:
+                # Less indented than the opener: in a list item the renderer has closed the fence here,
+                # at the top level it hasn't. Neither can be told apart, so stop treating text as code.
+                fence, fences_ok = None, False
+            else:
+                for i in range(start, pos):
+                    mask[i] = True
+                continue
+        if fences_ok and (m := _FENCE_OPEN.match(body)):
+            fence = (m.group(2)[0], len(m.group(2)), len(m.group(1)))
+            for i in range(start, pos):
+                mask[i] = True
+            pending_tick = False
+            continue
+        if not body.strip():
+            pending_tick = False  # code spans don't cross a blank line
+            continue
+        if pending_tick:
+            continue  # the renderer may pair that backtick with one on this line: nothing here is code
+        pending_tick = _mark_spans(body, start, mask)
+    return mask
+
+
+def _mark_spans(line: str, offset: int, mask: list[bool]) -> bool:
+    """Mark the inline code spans on one line. Returns True if a backtick run was left unpaired."""
+    # A link's address or title (after its "](") can hold a backtick the renderer won't pair. Code before
+    # the first "](" pairs as usual; from there on nothing counts, and a backtick there taints the rest.
+    link = line.find("](")
+    if link >= 0:
+        tail, line = line[link:], line[:link]
+        return _mark_spans(line, offset, mask) or "`" in tail
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line) and line[i + 1] in _ESCAPABLE:
+            i += 2  # an escaped character, backticks included
+            continue
+        if c != "`":
+            i += 1
+            continue
+        j = i
+        while j < len(line) and line[j] == "`":
+            j += 1
+        run = j - i
+        close = _closing_run(line, j, run)
+        if close is None:
+            return True
+        word = line[:i].rsplit(None, 1)[-1] if line[:i].strip() else ""
+        if not _URLISH.search(word) and "|" not in line[j:close]:  # "|" may split table cells
+            for x in range(offset + i, offset + close + run):
+                mask[x] = True
+        i = close + run
+    return False
+
+
+def _closing_run(line: str, k: int, run: int) -> int | None:
+    while k < len(line):
+        if line[k] != "`":
+            k += 1
+            continue
+        e = k
+        while e < len(line) and line[e] == "`":
+            e += 1
+        if e - k == run:
+            return k
+        k = e
+    return None
+
+
+def err(text: object) -> gr.Error:
+    """An error toast for text from outside (Colab, Ollama, what the user typed): toasts render HTML."""
+    return gr.Error(html.escape(str(text), quote=False))
 
 
 def safe_md(text: str | None) -> str:
@@ -381,12 +482,19 @@ def safe_md(text: str | None) -> str:
     script and data link targets are dropped, and images become plain links. Code is left as it is,
     so ``#include <stdio.h>`` still reads right.
     """
-    parts = _CODE.split(text or "")
-    for i in range(0, len(parts), 2):  # even indices are outside code
-        t = parts[i].replace("<", "&lt;")
-        t = _BAD_LINK.sub("](#", t)
-        parts[i] = t.replace("![", "!\\[")
-    return "".join(parts)
+    text = text or ""
+    mask = _code_mask(text)
+    out, i = [], 0
+    while i < len(text):
+        j = i
+        while j < len(text) and mask[j] == mask[i]:
+            j += 1
+        part = text[i:j]
+        if not mask[i]:
+            part = _BAD_LINK.sub("](#", part.replace("<", "&lt;")).replace("![", "!\\[")
+        out.append(part)
+        i = j
+    return "".join(out)
 
 
 def chat_layout(ctrl: AppController, thread_id: int | None) -> list[tuple[dict[str, Any], int | None]]:

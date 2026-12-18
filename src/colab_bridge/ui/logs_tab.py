@@ -132,7 +132,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         origins = [o.strip().rstrip("/") for o in (text or "").replace("\n", ",").split(",") if o.strip()]
         bad = [o for o in origins if not o.startswith(("http://", "https://"))]
         if bad:
-            raise gr.Error(f"Origins look like http://host:port; not valid: {', '.join(bad)}")
+            raise views.err(f"Origins look like http://host:port; not valid: {', '.join(bad)}")
         ctrl.update_settings(allowed_origins=origins)
         gr.Info("Allowed origins saved.")
 

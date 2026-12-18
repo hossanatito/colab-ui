@@ -35,6 +35,15 @@ STATIC_URL = "/cb-static"
 STATUS_PATH = "/cb-starting"  # {"ready": bool, "stage": str}: the starting page polls it
 NO_STORE = {"Cache-Control": "no-store"}
 
+# On every response, the dashboard's and the starting page's. No other page may frame the dashboard (a
+# hidden frame could trick a click on Start GPU), and images load only from the app itself: should HTML
+# ever slip through into a chat, it still can't send the chat to another site through an image.
+CSP = ("frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; object-src 'none'; "
+       "base-uri 'self'; form-action 'self'")
+SECURITY_HEADERS = [(b"x-frame-options", b"DENY"), (b"content-security-policy", CSP.encode()),
+                    (b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer")]
+_FRAMED = {"iframe", "frame", "embed", "object"}
+
 ASGIApp = Any
 
 
@@ -152,9 +161,15 @@ class DashboardServer:
         if scope["type"] == "lifespan":
             await self._serve_lifespan(receive, send)
             return
-        if scope["type"] == "http" and scope["path"] == STATUS_PATH:
-            await self._status(scope, receive, send)
-            return
+        if scope["type"] == "http":
+            send = _with_security_headers(send)
+            if _framed_from_elsewhere(scope):
+                await PlainTextResponse("The dashboard can't be shown inside another page", status_code=403)(
+                    scope, receive, send)
+                return
+            if scope["path"] == STATUS_PATH:
+                await self._status(scope, receive, send)
+                return
         if self._app is not None:
             await self._app(scope, receive, send)
         elif scope["type"] == "http":
@@ -188,6 +203,20 @@ class DashboardServer:
         if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
             return HTMLResponse(starting_html(self.stage), headers=NO_STORE)
         return PlainTextResponse(f"{APP_TITLE} is starting", status_code=503, headers={**NO_STORE, "Retry-After": "1"})
+
+
+def _with_security_headers(send: Any) -> Any:
+    async def sender(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            have = {k.lower() for k, _ in message.get("headers", [])}
+            message["headers"] = [*message.get("headers", []), *(h for h in SECURITY_HEADERS if h[0] not in have)]
+        await send(message)
+    return sender
+
+
+def _framed_from_elsewhere(scope: dict[str, Any]) -> bool:
+    headers = {k.lower(): v.decode("latin-1").lower() for k, v in scope.get("headers", [])}
+    return headers.get(b"sec-fetch-dest", "") in _FRAMED and headers.get(b"sec-fetch-site", "") != "same-origin"
 
 
 def starting_html(stage: str) -> str:

@@ -11,7 +11,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,11 @@ from ..backends.base import (
 from ..config import runtime_state_path
 from ..events import EventBus
 from .state import RuntimeState, StateMachine
+
+# Ollama sends pull progress every second or so; this long a silence means the tunnel is dead.
+PULL_SILENCE_S = 300
+# A cold load and first prompt took 2.5 minutes on a T4 (spike run 4); big models on slow disks, longer.
+WARM_UP_LIMIT_S = 900
 
 log = logging.getLogger(__name__)
 S = RuntimeState
@@ -91,6 +96,9 @@ class RuntimeManager:
         self._lock = asyncio.Lock()
         self._cancel_start = asyncio.Event()
         self._starting: asyncio.Task[Any] | None = None
+        self._stops = 0  # counts Stops: a start that was waiting for the lock when one came gives up
+        # Called as soon as a GPU is ours, before the model download: the session cap counts from here.
+        self.on_provisioned: Callable[[RuntimeHandle], None] | None = None
         self._background: set[asyncio.Task[Any]] = set()  # the task inside start(), so stop() can cancel it
         self._saves: set[asyncio.Task[Any]] = set()  # copies into the Drive cache, followed in the background
 
@@ -117,9 +125,13 @@ class RuntimeManager:
         ``accelerator="auto"`` tries the eligible tiers in ``preference`` order, leaving out those in
         ``skip`` (over the user's hourly limit), and backs off between rounds while every tier is full.
         """
+        stops = self._stops
         async with self._lock:
             if self.handle is not None:
                 return self.handle
+            if self._stops != stops:  # Stop (or sleep) came while this start waited behind another
+                self._settle(S.DISCONNECTED, "Start cancelled")
+                raise StartCancelled("Stopped before the GPU was started")
             self._cancel_start.clear()
             self._starting = asyncio.current_task()
             try:  # listing GPUs is the first call to Colab, so a sign-out shows up here
@@ -141,6 +153,11 @@ class RuntimeManager:
             finally:
                 self._starting = None
             self._persist()
+            if self.on_provisioned is not None:
+                try:
+                    self.on_provisioned(self.handle)
+                except Exception:
+                    log.exception("Recording the session start failed")
             self.bus.publish("runtime.started", runtime_id=self.handle.runtime_id,
                              accelerator=self.handle.accelerator, gpu=self.handle.gpu_name)
 
@@ -233,7 +250,7 @@ class RuntimeManager:
                     self.model = model
                     await self._warm_up(model, num_ctx)
                     return
-            async with self.client(timeout=None) as client:
+            async with self.client(timeout=PULL_SILENCE_S) as client:
                 async with client.stream("POST", "/api/pull", json={"model": model, "stream": True}) as r:
                     if r.status_code >= 400:
                         body = (await r.aread()).decode(errors="replace")
@@ -254,6 +271,11 @@ class RuntimeManager:
             if installed is False:  # newly downloaded: keep it for the next machine
                 self._save_to_cache(model)
             await self._warm_up(model, num_ctx)
+        except httpx.TimeoutException as exc:  # a dead tunnel mustn't keep a billed GPU "Pulling" forever
+            raise BackendError(f"Pull of {model} stalled: no word from the GPU for "
+                               f"{PULL_SILENCE_S // 60} minutes") from exc
+        except httpx.HTTPError as exc:
+            raise BackendError(f"Pull of {model} failed: {exc}") from exc
         finally:
             if self.sm.state == S.PULLING:
                 self.sm.to(S.READY, self.model or (self.handle.gpu_name if self.handle else ""))
@@ -330,7 +352,7 @@ class RuntimeManager:
         self.sm.to(S.PULLING, f"Warming up {model}" + (f" with a {num_ctx // 1024}k context" if num_ctx else ""))
         t0 = time.monotonic()
         try:
-            async with self.client(timeout=None) as client:
+            async with self.client(timeout=WARM_UP_LIMIT_S) as client:
                 options: dict[str, Any] = {"num_predict": 1}
                 if num_ctx:
                     options["num_ctx"] = num_ctx
@@ -350,6 +372,7 @@ class RuntimeManager:
         A start still in progress is cancelled first (its runtime is deleted on the way out), so
         Stop, sleep and shutdown don't wait out a ten-minute install behind the lock.
         """
+        self._stops += 1
         starting = self._starting
         if starting is not None and not starting.done() and starting is not asyncio.current_task():
             self._cancel_start.set()
@@ -378,7 +401,7 @@ class RuntimeManager:
                 raise
             raise BackendError(f"Could not release runtime {handle.runtime_id}: {exc}") from exc
         self.handle, self.model, self.num_ctx = None, None, None
-        self._clear_persisted()
+        self._forget_released(handle.runtime_id)
         self.sm.to(S.DISCONNECTED, f"Released ({reason})")
         self.bus.publish("runtime.stopped", runtime_id=handle.runtime_id, reason=reason)
 
@@ -395,7 +418,7 @@ class RuntimeManager:
             return
         rid, handle = self.handle.runtime_id, self.handle
         self.handle, self.model, self.num_ctx = None, None, None
-        self._clear_persisted()
+        self._forget_released(rid)
         # Close the tunnel, and delete in case "gone" was wrong (allow-missing, so harmless if it was right).
         with contextlib.suppress(RuntimeError):  # no running loop (tests calling this synchronously)
             task = asyncio.get_running_loop().create_task(self._forget(handle))
@@ -455,13 +478,6 @@ class RuntimeManager:
         mine = {self.handle.runtime_id} if self.handle else set()
         return [rid for rid in live if rid not in mine]
 
-    async def release_orphans(self, runtime_ids: Sequence[str]) -> None:
-        for rid in runtime_ids:
-            await self.backend.release_by_id(rid)
-        record = self.persisted()
-        if record and record.get("runtime_id") in runtime_ids:
-            self._clear_persisted()
-
     def clear_auth_expired(self, detail: str) -> None:
         """Back to Disconnected after signing in again, if "Signed out" was only a failed start."""
         if self.sm.state == S.AUTH_EXPIRED and self.handle is None:
@@ -491,6 +507,52 @@ class RuntimeManager:
 
     def _clear_persisted(self) -> None:
         self.state_file.unlink(missing_ok=True)
+
+    def _forget_released(self, runtime_id: str) -> None:
+        """Drop ``runtime_id`` from the record, keeping earlier ones whose delete may have failed.
+
+        A create that timed out, or a delete during sleep, can leave a runtime running that never got
+        the dead-man's switch. It stays recorded, and is swept now in the background (and at the next
+        start-up), rather than forgotten with the runtime that was just released.
+        """
+        self._drop_from_record({runtime_id})
+        leftover = self.recorded_ids()
+        if leftover:
+            with contextlib.suppress(RuntimeError):  # no running loop
+                task = asyncio.get_running_loop().create_task(self._sweep(leftover))
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
+
+    async def _sweep(self, ids: list[str]) -> None:
+        """Delete these earlier runtimes if they're still running, then drop them from the record.
+
+        Only ``ids``: a start may have begun meanwhile, and its runtime is in the record too.
+        """
+        try:
+            live = set(await self.backend.list_runtimes())
+            for rid in ids:
+                if rid in live:
+                    log.warning("Releasing runtime %s left over from an earlier start", rid)
+                    await self.backend.release_by_id(rid)
+        except Exception as exc:  # offline: the record keeps them for the next start-up
+            log.info("Couldn't sweep leftover runtimes now (%s); the next start-up will", exc)
+            return
+        self._drop_from_record(set(ids))
+
+    def _drop_from_record(self, ids: set[str]) -> None:
+        record = self.persisted()
+        if record is None:
+            return
+        rid = record.get("runtime_id")
+        rid = None if rid in ids else rid
+        leftover = [r for r in record.get("leftover") or [] if r not in ids]
+        if not rid and not leftover:
+            self._clear_persisted()
+            return
+        record.update(runtime_id=rid, leftover=leftover)
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(self.state_file)
 
 
 def _mmss(seconds: float) -> str:

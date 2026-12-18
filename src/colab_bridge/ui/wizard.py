@@ -3,6 +3,7 @@ protections."""
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 from types import SimpleNamespace
@@ -116,7 +117,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             return wiz.steps(project.strip(), create_project=not existing, drive=ctrl.settings.drive_cache)
         except ValueError as exc:
-            raise gr.Error(str(exc)) from exc
+            raise views.err(exc) from exc
 
     def cache() -> DriveCache | None:
         creds = getattr(ctrl.backend, "creds", None)  # only the Colab backend has a Google sign-in
@@ -129,8 +130,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         return await dc.status()
 
     async def check(project: str, existing: bool) -> tuple[str, Any, Any, Any, Any]:
-        account = await wiz.current_account()
-        current = await wiz.current_project()
+        account, current = await asyncio.gather(wiz.current_account(), wiz.current_project())
         if current and not existing and project.startswith(("gc-labs-", "colab-bridge-")) and read_adc().quota_project == current:
             project, existing = current, True
         steps = steps_for(project, existing)
@@ -168,7 +168,8 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             return await ui.load_accelerators()
         return gr.update()
 
-    ui.demo.load(check, [ui.wiz_project, ui.wiz_existing], outs)
+    if getattr(ui, "page", "setup") == "setup":  # elsewhere, opening Setup runs the check (gcloud is slow)
+        ui.demo.load(check, [ui.wiz_project, ui.wiz_existing], outs)
     ui.wiz_check.click(check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
     ui.tab_setup.select(check, [ui.wiz_project, ui.wiz_existing], outs).then(gpus_after_sign_in, None, ui.accel)
 
@@ -216,7 +217,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             await dc.clear()
         except Exception as exc:
-            raise gr.Error(f"Couldn't empty the cache: {exc}") from None
+            raise views.err(f"Couldn't empty the cache: {exc}") from None
         gr.Info("Emptied the model cache on your Drive.")
         return await show_cache()
 

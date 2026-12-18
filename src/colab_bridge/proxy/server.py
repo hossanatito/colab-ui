@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 
 ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 MAX_BODY = 64 << 20  # images in chat requests are base64: allow generous bodies
+BIG_BODY = 1 << 20  # parsed off the event loop
 KEEPALIVE_SECONDS = 10.0
 HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
                         "transfer-encoding", "upgrade"})
@@ -176,6 +177,32 @@ class ExchangeStream(StreamingResponse):
             await self.body_iterator.aclose()  # type: ignore[attr-defined]
 
 
+class RefusalLog:
+    """Refused requests, logged in full at first and then as a count once a minute.
+
+    Any web page can fire thousands of requests at the API; one line each would rotate the real
+    diagnostics out of the log.
+    """
+
+    FULL = 20  # per minute, before counting instead
+    PERIOD_S = 60.0
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._since = clock()
+        self._count = 0
+
+    def note(self, what: str) -> None:
+        now = self._clock()
+        if now - self._since >= self.PERIOD_S:
+            if self._count > self.FULL:
+                log.info("Refused %d more requests in the last minute", self._count - self.FULL)
+            self._since, self._count = now, 0
+        self._count += 1
+        if self._count <= self.FULL:
+            log.info("Refused %s", what)
+
+
 class ProxyApp:
     def __init__(self, ctrl: AppController, *, cache: ResponseCache | None = None,
                  extra_origins: tuple[str, ...] = ()):
@@ -184,6 +211,7 @@ class ProxyApp:
         self.extra_origins = extra_origins
         self._client: httpx.AsyncClient | None = None
         self._client_rid: str | None = None
+        self._refusals = RefusalLog()
         self.app = Starlette(routes=[Route("/{path:path}", self.handle, methods=ALL_METHODS)])
 
     # ------------------------------------------------------------ helpers
@@ -253,7 +281,7 @@ class ProxyApp:
                               authorization=headers.get("authorization"), x_api_key=headers.get("x-api-key"),
                               fetch_site=headers.get("sec-fetch-site"))
         if denied:
-            log.info("Refused %s %s from %s: %s", method, path, headers.get("user-agent"), denied.message)
+            self._refusals.note(f"{method} {path} from {headers.get('user-agent')}: {denied.message}")
             return error_response(openai, denied.status, denied.message)
         cors = self._cors(policy, origin, headers.get("access-control-request-headers"))
         if method == "OPTIONS":
@@ -268,7 +296,10 @@ class ProxyApp:
         if body is None:
             return error_response(openai, 413, f"Request body is larger than {MAX_BODY >> 20} MB", headers=cors)
 
-        info = inspect_request(path, body, headers.get("content-type"))
+        if len(body) > BIG_BODY:  # parsing a request with large images takes a while: not on the event loop
+            info = await asyncio.to_thread(inspect_request, path, body, headers.get("content-type"))
+        else:
+            info = inspect_request(path, body, headers.get("content-type"))
         if method != "POST" and info.kind is not Kind.META:
             info.kind = Kind.META  # only a POST runs a model: a GET to /api/chat must not wake or keep the GPU
         client = client_name(headers.get("user-agent"))

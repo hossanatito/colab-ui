@@ -8,6 +8,7 @@ it half-way.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -176,8 +177,9 @@ async def stream_chat(ctrl: AppController, thread_id: int | None, user_text: str
         yield ChatEvent("error", "The GPU is taking unusually long to start. Check the top bar.", thread_id)
         return
 
-    body: dict[str, Any] = {"model": opts.model, "messages": _messages_for(ctrl, thread_id, opts.system),
-                            "stream": True}
+    # In a worker thread: a chat's images are read and base64-encoded again for every turn (up to 20 MB each).
+    messages = await asyncio.to_thread(_messages_for, ctrl, thread_id, opts.system)
+    body: dict[str, Any] = {"model": opts.model, "messages": messages, "stream": True}
     options = {k: v for k, v in (("temperature", opts.temperature), ("num_ctx", opts.num_ctx)) if v is not None}
     if options:
         body["options"] = options
@@ -301,7 +303,7 @@ async def stream_summary(ctrl: AppController, thread_id: int, opts: ChatOptions)
     except (WakeRefused, WakeFailed, TimeoutError) as exc:
         yield ChatEvent("error", f"The GPU didn't start: {exc}")
         return
-    messages = _messages_for(ctrl, thread_id, opts.system)
+    messages = await asyncio.to_thread(_messages_for, ctrl, thread_id, opts.system)
     messages.append({"role": "user", "content": SUMMARY_PROMPT})
     body: dict[str, Any] = {"model": opts.model, "messages": messages, "stream": True,
                             "options": {"temperature": 0.2, **({"num_ctx": opts.num_ctx} if opts.num_ctx else {})}}

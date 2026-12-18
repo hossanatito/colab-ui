@@ -43,7 +43,8 @@ def test_file_secrets_are_not_plain_text(tmp_path):
 
 
 @pytest.mark.parametrize("header,name", [("localhost:11434", "localhost"), ("[::1]:11434", "::1"),
-                                         ("127.0.0.1", "127.0.0.1"), ("", ""), ("Evil.Example:80", "evil.example")])
+                                         ("127.0.0.1", "127.0.0.1"), ("", ""), ("Evil.Example:80", "evil.example"),
+                                         ("[::1", ""), ("[nonsense]:80", "")])
 def test_host_name(header, name):
     assert host_name(header) == name
 

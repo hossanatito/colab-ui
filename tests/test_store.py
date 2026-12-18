@@ -1,4 +1,4 @@
-from colab_bridge.store.db import HistoryStore, conversation_hash, make_title
+from colab_bridge.store.db import HistoryStore, make_title, prefix_hashes
 from colab_bridge.store.export import export_thread, safe_filename, thread_to_markdown
 
 
@@ -52,7 +52,7 @@ def test_openai_content_parts(tmp_path):
     msgs = [{"role": "user", "content": [{"type": "text", "text": "Describe"}, {"type": "image_url"}]}]
     t = s.record_external_turn("openai-python", "m", msgs, "A cat")
     assert s.messages(t)[0].content == "Describe"
-    assert conversation_hash(msgs) == conversation_hash([{"role": "user", "content": "Describe"}])
+    assert prefix_hashes(msgs) == prefix_hashes([{"role": "user", "content": "Describe"}])
 
 
 def test_request_log_benchmarks_sessions(tmp_path):
@@ -215,3 +215,38 @@ def test_an_existing_v1_database_is_upgraded(tmp_path):
     assert [t.title for t in s.list_threads()] == ["old"]
     t = s.record_external_turn("curl", "m", [_u("q")], "a")  # uses the new table
     assert s.record_external_turn("curl", "m", [_u("q"), _a("a"), _u("q2")], "a2") == t
+
+
+def test_last_context_is_the_latest_counted_reply(tmp_path):
+    s = store(tmp_path)
+    t = s.create_thread("x")
+    assert s.last_context(t) == 0
+    s.add_message(t, "user", "hi")
+    s.add_message(t, "assistant", "a", prompt_tokens=100, eval_count=20)
+    s.add_message(t, "user", "more")
+    s.add_message(t, "assistant", "b (stopped, not counted)")
+    assert s.last_context(t) == 120
+
+
+def test_an_external_turn_is_saved_whole_or_not_at_all(tmp_path, monkeypatch):
+    s = store(tmp_path)
+    msgs = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"},
+            {"role": "user", "content": "three"}]
+    real = s.add_message
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError("disk full")
+        return real(*a, **k)
+
+    monkeypatch.setattr(s, "add_message", flaky)
+    try:
+        s.record_external_turn("app", "m", msgs, "four")
+    except OSError:
+        pass
+    assert s.list_threads() == [] and len(calls) == 3  # no half-saved chat left behind
+    monkeypatch.setattr(s, "add_message", real)
+    tid = s.record_external_turn("app", "m", msgs, "four")
+    assert [m.content for m in s.messages(tid)] == ["one", "two", "three", "four"]

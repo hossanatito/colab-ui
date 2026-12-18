@@ -18,7 +18,7 @@ from typing import Any
 
 from .auth.gcloud_wizard import adc_path
 from .auth.secrets import SecretStore
-from .backends.base import AcceleratorOption, Backend, BackendError, Balance, GpuMetrics
+from .backends.base import AcceleratorOption, Backend, BackendError, Balance, GpuMetrics, RuntimeHandle
 from .backends.fake import FakeBackend
 from .backends.local import LocalOllamaBackend
 from .catalog.catalog import Catalog, GpuVariant, default_catalog
@@ -105,6 +105,7 @@ class AppController:
         self.activity = activity or ActivityTracker()
         self.idle = IdleWatchdog(self)
         self.budget = BudgetGuard(self)
+        self.runtime.on_provisioned = self._session_began
         self.heartbeat = HeartbeatMonitor(self)
         self.balance_monitor = BalanceMonitor(self)
         self.guardians = Guardians(self)
@@ -112,6 +113,7 @@ class AppController:
         self._api_key: str | None = None
         self._accelerators: list[AcceleratorOption] | None = None
         self._adc_stamp = adc_stamp()  # Google's sign-in file as last seen, to notice a new sign-in
+        self.sign_in_generation = 0  # counts the sign-in changes noticed
         self._start_task: asyncio.Task[None] | None = None
         self.proxy_url: str | None = None  # set once the local API is listening
         self.proxy_note: str | None = None  # e.g. "port 11434 was taken"
@@ -171,6 +173,7 @@ class AppController:
         if stamp == self._adc_stamp:
             return False
         self._adc_stamp = stamp
+        self.sign_in_generation += 1  # each dashboard tab compares it with the one it last saw
         log.info("Google sign-in %s; reloading GPUs and balance", "changed" if stamp else "removed")
         self.sign_in_changed()
         if stamp is not None:
@@ -191,18 +194,6 @@ class AppController:
             choice = next((a for a in self.settings.auto_preference if self.catalog.gpu(a)), "L4")
         tier = self.catalog.gpu(choice)
         return tier.smallest if tier else None
-
-    async def installed_models(self) -> list[str]:
-        if not self.runtime.ready:
-            return []
-        try:
-            async with self.runtime.client(timeout=10) as c:
-                r = await c.get("/api/tags")
-                r.raise_for_status()
-                return sorted(m["name"] for m in r.json().get("models", []))
-        except Exception as exc:
-            log.debug("Could not list installed models: %s", exc)
-            return []
 
     # ------------------------------------------------------------ actions
     def update_settings(self, **changes: Any) -> Settings:
@@ -244,10 +235,15 @@ class AppController:
                                      model=model or self.settings.default_model, num_ctx=num_ctx,
                                      preference=self.settings.auto_preference, skip=skip, skip_reason=why)
         finally:
-            h = self.runtime.handle
-            if h is not None and self.budget.started_at is None:
-                self.budget.on_started(h.runtime_id, h.accelerator, h.gpu_name, at=h.created_at or None)
+            if self.runtime.handle is not None:
+                self._session_began(self.runtime.handle)
             self.activity.touch()
+
+    def _session_began(self, h: RuntimeHandle) -> None:
+        """Start the budget's session clock (once), as soon as the GPU is ours, so the session cap
+        also covers a long download and warm-up."""
+        if self.budget.started_at is None:
+            self.budget.on_started(h.runtime_id, h.accelerator, h.gpu_name, at=h.created_at or None)
 
     def over_rate_limit(self) -> tuple[set[str], str]:
         """GPU types Auto leaves out for costing more than the user's hourly limit, and what to say if

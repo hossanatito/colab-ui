@@ -357,3 +357,20 @@ async def test_a_tap_failure_does_not_break_the_stream(proxied, monkeypatch):
     monkeypatch.setattr(proxy_server.StreamTap, "feed", boom)
     r = await client.post("/api/chat", json={"model": "qwen3:8b", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200 and ndjson(r.text)[-1]["done"]
+
+
+def test_refusals_are_logged_in_full_then_counted(caplog):
+    import logging
+
+    from colab_bridge.proxy.server import RefusalLog
+
+    now = [0.0]
+    refusals = RefusalLog(clock=lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="colab_bridge.proxy.server"):
+        for i in range(RefusalLog.FULL + 30):
+            refusals.note(f"request {i}")
+        full = [r for r in caplog.records if "request " in r.getMessage()]
+        assert len(full) == RefusalLog.FULL  # a flood doesn't push the real diagnostics out of the log
+        now[0] = RefusalLog.PERIOD_S + 1
+        refusals.note("after a minute")
+    assert "Refused 30 more requests" in caplog.text and "after a minute" in caplog.text

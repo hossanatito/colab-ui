@@ -27,7 +27,7 @@ DRIVE_API = "https://www.googleapis.com/drive/v3"
 DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
 
 JOB = r'''
-import hashlib, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import hashlib, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 A = json.loads(ARGS)
 API, UPLOAD, FOLDER = A["api"], A["upload"], A["folder"]
@@ -35,6 +35,9 @@ MODELS = A.get("models_dir") or os.environ.get("OLLAMA_MODELS") or os.path.expan
 CHUNK = A.get("chunk") or 64 << 20  # upload chunk: a multiple of 256 KiB
 FOLDER_MIME = "application/vnd.google-apps.folder"
 last_said = [0.0]
+# Paths are built from these, so nothing else gets through (no "..", no separators).
+NAME_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def say(msg):
@@ -129,7 +132,10 @@ def manifest_key(model):
         parts = ["registry.ollama.ai", "library", *parts]
     elif len(parts) == 2:
         parts = ["registry.ollama.ai", *parts]
-    return "/".join([*parts, tag or "latest"])
+    parts.append(tag or "latest")
+    if not all(NAME_PART.fullmatch(p) for p in parts):
+        raise ValueError(f"{model!r} isn't a model name")
+    return "/".join(parts)
 
 
 def manifest_file(model):
@@ -143,7 +149,12 @@ def manifest_file(model):
 
 
 def layers(manifest):
-    return [x for x in [manifest.get("config"), *manifest.get("layers", [])] if x and x.get("digest")]
+    out = [x for x in [manifest.get("config"), *manifest.get("layers", [])] if x and x.get("digest")]
+    for x in out:  # a manifest read from Drive is checked before its digests become file names
+        size = x.get("size")
+        if not DIGEST.fullmatch(str(x["digest"])) or not isinstance(size, int) or size < 0:
+            raise ValueError("the manifest lists a layer that isn't a sha256 digest and size")
+    return out
 
 
 def blob_name(digest):
@@ -309,9 +320,9 @@ def prune(fid):
         if name.startswith("manifest "):
             try:
                 m = json.loads(call("GET", f"{API}/files/{f['id']}?alt=media", raw=True).read())
+                used.update(blob_name(x["digest"]) for x in layers(m))
             except Exception:
                 return  # can't tell what's in use: keep everything
-            used.update(blob_name(x["digest"]) for x in layers(m))
     for name, f in files.items():
         if name.startswith("sha256-") and name not in used:
             delete(f["id"])

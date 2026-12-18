@@ -39,6 +39,24 @@ async def release_crashed_runtime(ctrl: AppController) -> None:
                              text="A GPU runtime from the last session may still be running and couldn't be "
                                   "checked. It will be released at the next start, or shuts itself down.")
         return
+    _warn_about(others)
+
+
+async def report_other_runtimes(ctrl: AppController) -> None:
+    """With nothing recorded there's nothing to release; runtimes on the account are only reported.
+
+    Runs in the background, so it never delays start-up. It never releases anything: by the time it
+    hears back, a GPU this app is starting may be on the account too.
+    """
+    try:
+        live = await ctrl.runtime.find_orphans()
+    except Exception as exc:
+        log.debug("Could not list the account's runtimes: %s", exc)
+        return
+    _warn_about([r for r in live if r not in ctrl.runtime.recorded_ids()])
+
+
+def _warn_about(others: list[str]) -> None:
     for rid in others:
         log.warning("Another runtime is active on this account (%s). It is still using compute units; "
                     "it was not started by this app, so it is left alone.", rid)
@@ -51,7 +69,7 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
 
     ctrl = AppController(settings)
     proxy = ProxyServer(ctrl)
-    front = dashboard = tray_icon = lifecycle = ui_module = None
+    front = dashboard = tray_icon = lifecycle = ui_module = others_check = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -79,8 +97,11 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
             from .win.tray import start_tray
 
             tray_icon = start_tray(ctrl, loop, dashboard_url=ui_url, on_quit=stop.set)
-        stage("Checking Colab for a GPU left running")
-        await release_crashed_runtime(ctrl)
+        if ctrl.runtime.recorded_ids():  # a previous run didn't shut down cleanly: release its GPU first
+            stage("Checking Colab for a GPU left running")
+            await release_crashed_runtime(ctrl)
+        else:
+            others_check = asyncio.ensure_future(report_other_runtimes(ctrl))
         await ctrl.start()
         stage("Starting the local API")
         url = await proxy.start()
@@ -110,6 +131,8 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
         await stop.wait()
     finally:
         print("Shutting down: releasing the GPU...")
+        if others_check is not None:
+            others_check.cancel()
         await ctrl.aclose()  # GPU first: it's the part that costs money
         if tray_icon is not None:
             tray_icon.stop()

@@ -115,7 +115,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             ctrl.launch_start(accel, model or None, _ctx(num_ctx))
         except BackendError as exc:
-            raise gr.Error(str(exc)) from None
+            raise views.err(exc) from None
         if model:
             ctrl.update_settings(default_model=model)
         gr.Info("Starting the GPU. This usually takes 2-4 minutes; the top bar shows progress.")
@@ -130,7 +130,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             await ctrl.stop_runtime("user")
         except BackendError as exc:
-            raise gr.Error(f"Couldn't release the GPU: {exc}. It will be retried; check colab.research.google.com "
+            raise views.err(f"Couldn't release the GPU: {exc}. It will be retried; check colab.research.google.com "
                            "if this persists.") from None
         gr.Info("GPU released.")
 
@@ -148,7 +148,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 try:
                     ctrl.launch_start(ctrl.settings.accelerator, model, num_ctx)
                 except BackendError as exc:
-                    raise gr.Error(str(exc)) from None
+                    raise views.err(exc) from None
                 yield f"Starting the GPU, then downloading **{views.safe_md(model)}**..."
             else:
                 yield "The GPU is busy; try again when it's Ready."
