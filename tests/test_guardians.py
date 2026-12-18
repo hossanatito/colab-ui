@@ -106,6 +106,21 @@ async def test_session_cap_warns_then_stops(make_ctrl):
     assert s["end_reason"] == "session unit cap" and s["units_used"] == pytest.approx(1.08, abs=0.01)
 
 
+async def test_session_cap_counts_from_the_gpu_not_from_ready(make_ctrl):
+    """A long download is billed too: the session (and its cap) must start before the pull."""
+    ctrl = make_ctrl()
+    seen = []
+
+    async def pull(model, *, num_ctx=None):
+        seen.append(ctrl.budget.started_at)
+        yield {"status": "success"}
+
+    ctrl.runtime.pull = pull
+    await ctrl.start_runtime("L4", model="qwen3:8b")
+    assert seen and seen[0] is not None
+    assert len(ctrl.store.sessions()) == 1  # started once, not again when the start finished
+
+
 async def test_session_units_prefer_live_balance(make_ctrl):
     ctrl = make_ctrl()
     ctrl.balance = Balance(100.0, 3.0, estimated=False)

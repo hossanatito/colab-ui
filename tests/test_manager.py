@@ -105,6 +105,18 @@ async def test_failed_pull_returns_to_ready(tmp_path):
     await mgr.stop()
 
 
+async def test_a_pull_that_goes_silent_ends_with_an_error(tmp_path, monkeypatch):
+    """A dead tunnel mid-download used to leave the GPU "Pulling" (and billed) for good."""
+    monkeypatch.setattr("colab_bridge.runtime.manager.PULL_SILENCE_S", 0.2)
+    mgr, _ = make(FakeBackend(token_delay=1.0), tmp_path)
+    await mgr.start("L4")
+    with pytest.raises(BackendError, match="stalled"):
+        async for _ in mgr.pull("qwen3:8b"):
+            pass
+    assert mgr.state == S.READY
+    await mgr.stop()
+
+
 async def test_reclaim_and_orphans(tmp_path):
     backend = FakeBackend()
     mgr, bus = make(backend, tmp_path)
@@ -115,14 +127,12 @@ async def test_reclaim_and_orphans(tmp_path):
     mgr.mark_reclaimed()
     assert mgr.state == S.RECLAIMED and mgr.handle is None and mgr.persisted() is None
 
-    # A runtime left behind by a "previous run" shows up as an orphan and can be released.
+    # A runtime left behind by a "previous run" shows up as an orphan.
     other_mgr, _ = make(backend, tmp_path / "x")
     (tmp_path / "x").mkdir()
     await other_mgr.start("T4")
     orphans = await mgr.find_orphans()
     assert orphans == [other_mgr.handle.runtime_id]
-    await mgr.release_orphans(orphans)
-    assert await backend.list_runtimes() == []
 
 
 async def test_balance_decreases_while_running(tmp_path):
@@ -325,3 +335,48 @@ async def test_model_is_loaded_with_the_chosen_context(tmp_path):
     assert backend.server(handle).fake.loaded_ctx == 8192 and mgr.num_ctx == 8192
     await mgr.stop()
     assert mgr.num_ctx is None
+
+
+async def test_stop_keeps_and_sweeps_runtimes_left_by_an_earlier_start(tmp_path):
+    """A create that timed out may still finish on Colab's side: its ID mustn't be forgotten at Stop."""
+    backend = FakeBackend()
+    mgr, _ = make(backend, tmp_path)
+    stray = await backend.provision("L4", {}, lambda *_: None)  # created, then "lost" by a start that timed out
+    mgr._write_record(stray.runtime_id, phase="provisioning")
+    h = await mgr.start("L4")
+    assert set(mgr.recorded_ids()) == {stray.runtime_id, h.runtime_id}
+
+    backend.fail_list = True  # offline at Stop: the record must keep the stray for the next start-up
+    await mgr.stop("user")
+    await asyncio.gather(*mgr._background)
+    assert mgr.recorded_ids() == [stray.runtime_id] and stray.runtime_id in backend._servers
+
+    backend.fail_list = False
+    released, _ = await mgr.release_recorded()  # the next start-up
+    assert released == [stray.runtime_id] and mgr.persisted() is None
+
+
+async def test_stop_sweeps_the_leftovers_in_the_background(tmp_path):
+    backend = FakeBackend()
+    mgr, _ = make(backend, tmp_path)
+    stray = await backend.provision("L4", {}, lambda *_: None)
+    mgr._write_record(stray.runtime_id, phase="provisioning")
+    await mgr.start("L4")
+    await mgr.stop("user")
+    await asyncio.gather(*mgr._background)
+    assert await backend.list_runtimes() == [] and mgr.persisted() is None
+
+
+async def test_stop_also_cancels_a_start_waiting_behind_another(tmp_path):
+    """Start from the dashboard, a request wakes the GPU meanwhile, then Stop: no new GPU may follow."""
+    backend = FakeBackend(delay=0.5)
+    mgr, _ = make(backend, tmp_path)
+    first = asyncio.create_task(mgr.start("L4"))
+    while mgr.state != S.PROVISIONING:  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    second = asyncio.create_task(mgr.start("L4"))  # waits for the lock
+    await asyncio.sleep(0.01)
+    await asyncio.wait_for(mgr.stop("user"), 2)
+    results = await asyncio.gather(first, second, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError) and isinstance(results[1], StartCancelled)
+    assert backend.provision_attempts == ["L4"] and mgr.handle is None and mgr.state == S.DISCONNECTED

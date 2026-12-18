@@ -27,4 +27,26 @@ def test_safe_md_leaves_code_alone():
     text = "Use this:\n```c\n#include <stdio.h>\n```\nand `a<b` inline, but not <b>bold</b>"
     out = views.safe_md(text)
     assert "#include <stdio.h>" in out and "`a<b`" in out and "&lt;b>bold&lt;/b>" in out
-    assert views.safe_md("streaming ```py\nif a<b:") == "streaming ```py\nif a<b:"  # fence not closed yet
+    assert views.safe_md("```py\nif a<b:") == "```py\nif a<b:"  # fence not closed yet (still streaming)
+    assert "    x = a<b" in views.safe_md("1. Step:\n   ```py\n    x = a<b\n   ```")  # a fence in a list item
+    assert "`List<int>`" in views.safe_md("a `List<int>` b") and "`x<y>`" in views.safe_md("(`x<y>`)")
+    assert "`<b>`" in views.safe_md("Reply with `<b>` and ![x](https://e.example/a.png)")  # code before a link
+
+
+# Text the renderer shows as HTML but a looser reading takes for code. Each must come out with no tag.
+@pytest.mark.parametrize("payload", [
+    r"hi \`<svg><a href=javascript:alert(1)>x</a></svg>`",  # an escaped backtick opens nothing
+    "a ``` <img src=https://evil.example/q>",  # a fence only counts at the start of a line
+    "www.x.com/`<img src=https://evil.example/q>`",  # the bare link takes the backtick
+    "[a](b`c)<img src=https://evil.example/q>`",  # so does a link's address
+    '[a](b "x `")<img src=https://evil.example/q>`',  # and its title
+    "a `x\ny` <img src=https://evil.example/q> `z`",  # a code span can run over two lines
+    "# a `x\n<img src=https://evil.example/q> `",  # a heading ends at its line; pairing across it is unsafe
+    "| `a | <img src=https://evil.example/q> ` |",  # table cells split before code spans
+    "- x\n  ```\n     ```\n  <img src=https://evil.example/q>",  # the renderer closes this fence; it's HTML
+    "1. x\n   ```\n<img src=https://evil.example/q>",  # the list item, and its fence, end at the left margin
+    "  ```\n~~~\n```\n<img src=https://evil.example/q>",
+    "```\nx\n```~\n<img src=https://evil.example/q>",  # a closer with extra marks still closes
+])
+def test_safe_md_never_takes_html_for_code(payload):
+    assert "<img" not in views.safe_md(payload) and "<svg" not in views.safe_md(payload)

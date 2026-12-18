@@ -260,6 +260,23 @@ def test_manifest_names():
     assert key("llama3") == "registry.ollama.ai/library/llama3/latest"
     assert key("someone/model:q4") == "registry.ollama.ai/someone/model/q4"
     assert key("hf.co/org/repo:Q4_K_M") == "hf.co/org/repo/Q4_K_M"
+    for bad in ("qwen3:../../../etc/x", "../x:1", "a/./b:1", "a\\b:1", "a:b/c", "x:.hidden"):
+        with pytest.raises(ValueError):
+            key(bad)
+
+
+def test_a_doctored_manifest_cant_write_outside_the_models_folder(drive, tmp_path):
+    """Layer digests become file names: one that isn't a sha256 is refused before anything is written."""
+    make_model(tmp_path / "models")
+    run_job(drive, tmp_path, "save")
+    mf = next(f for f in drive.files.values() if f["name"].startswith("manifest "))
+    m = json.loads(mf["data"])
+    m["layers"][0]["digest"] = "sha256:../../../escaped"
+    mf["data"] = json.dumps(m).encode()
+    fresh = tmp_path / "fresh"
+    lines = run_job(drive, tmp_path, "restore", models=fresh)
+    assert lines[-1].startswith("CACHE FAILED ValueError")
+    assert not list(tmp_path.glob("**/escaped*")) and not (fresh / "manifests").exists()
 
 
 # ---------------------------------------------------------------- this PC's view of the cache

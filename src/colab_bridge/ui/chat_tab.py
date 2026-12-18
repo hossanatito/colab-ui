@@ -4,6 +4,7 @@ parameters and how much of the context window the chat fills."""
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -27,6 +28,9 @@ from . import views
 from .theme import ask_js
 
 EMPTY_MSG = {"text": "", "files": []}
+# The reply goes to the browser at most this often while it streams: smooth to read, and far less
+# work than escaping and sending the whole reply again for every token.
+STREAM_EVERY_S = 0.05
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -310,6 +314,14 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         answer_idx: int | None = None
         thought, answer = "", ""  # raw text; the Chatbot gets the escaped form
         status = ""
+        sent = 0.0  # when the browser last got the reply: tokens are sent in batches, not one by one
+
+        def render() -> None:
+            if thinking_idx is not None:
+                history[thinking_idx]["content"] = views.safe_md(thought)
+            if answer_idx is not None:
+                history[answer_idx]["content"] = views.safe_md(answer)
+
         async for ev in stream_chat(ctrl, tid, text, opts, files):
             if ev.kind == "thread":
                 tid = ev.thread_id
@@ -322,7 +334,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                                     "metadata": {"title": "Thinking", "status": "pending"}})
                     thinking_idx = len(history) - 1
                 thought += ev.text
-                history[thinking_idx]["content"] = views.safe_md(thought)
                 status = ""
             elif ev.kind == "content":
                 if thinking_idx is not None:
@@ -331,7 +342,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                     history.append({"role": "assistant", "content": ""})
                     answer_idx = len(history) - 1
                 answer += ev.text
-                history[answer_idx]["content"] = views.safe_md(answer)
                 status = ""
             elif ev.kind == "done":
                 tok = ev.stats.get("tok_per_s")
@@ -340,7 +350,13 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                 status = f"{status}  \n⚠ {views.safe_md(ev.text)}" if status else f"⚠ {views.safe_md(ev.text)}"
             elif ev.kind == "error":
                 status = f"⚠ {views.safe_md(ev.text)}"
+            now = time.monotonic()
+            if ev.kind in ("thinking", "content") and now - sent < STREAM_EVERY_S:
+                continue
+            sent = now
+            render()
             yield history, tid, keep, status, keep, keep, keep, keep
+        render()
         if thinking_idx is not None:
             history[thinking_idx]["metadata"]["status"] = "done"
         yield (history, tid, keep, status, refresh_threads(search, tid), meter(tid, num_ctx),
@@ -378,7 +394,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             msg = prepare_retry(ctrl, tid, _turn(tid, data.index))
         except LookupError as exc:
-            raise gr.Error(str(exc)) from None
+            raise views.err(exc) from None
         base = views.chat_messages(ctrl, tid)
         async for out in reply(base, tid, msg.content, msg.files, options(model, system, temperature, num_ctx,
                                                                            think), num_ctx, search):
@@ -392,7 +408,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         try:
             old = prepare_edit(ctrl, tid, _turn(tid, data.index))
         except LookupError as exc:
-            raise gr.Error(str(exc)) from None
+            raise views.err(exc) from None
         text = _text_of(data.value).strip()
         base = views.chat_messages(ctrl, tid)
         base += attachments.chatbot_entries(views.safe_md(text), old.files)

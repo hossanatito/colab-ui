@@ -140,7 +140,7 @@ class StreamTap:
         self.format = "sse" if "event-stream" in ct else "ndjson" if "ndjson" in ct else "json"
         self.started = started
         self.max_buffer = max_buffer
-        self._buf = b""
+        self._buf = bytearray()  # grown in place: a long body arrives in many chunks
         self._overflow = False
         self._text: list[str] = []
         self._thinking: list[str] = []
@@ -157,14 +157,15 @@ class StreamTap:
         self._buf += chunk
         if self.format == "json":
             if len(self._buf) > self.max_buffer:
-                self._overflow, self._buf = True, b""
+                self._overflow, self._buf = True, bytearray()
             return
-        sep = b"\n"
-        while sep in self._buf:
-            line, self._buf = self._buf.split(sep, 1)
-            self._line(line.decode("utf-8", errors="replace").strip(), now)
+        if b"\n" in chunk:  # one split per chunk, not one per line (a chunk can hold hundreds)
+            *lines, rest = self._buf.split(b"\n")
+            self._buf = bytearray(rest)
+            for line in lines:
+                self._line(line.decode("utf-8", errors="replace").strip(), now)
         if len(self._buf) > self.max_buffer:
-            self._overflow, self._buf = True, b""
+            self._overflow, self._buf = True, bytearray()
 
     def _line(self, line: str, now: float) -> None:
         if not line:
@@ -240,7 +241,7 @@ class StreamTap:
                 pass
         elif self._buf.strip() and not self._overflow:
             self._line(self._buf.decode("utf-8", errors="replace").strip(), now)
-        self._buf = b""
+        self._buf = bytearray()
         r = self.r
         r.text, r.thinking = "".join(self._text), "".join(self._thinking)
         r.tool_calls = list(self._tools.values())

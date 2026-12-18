@@ -1,7 +1,7 @@
-
+import logging
 
 from colab_bridge.backends.fake import FakeBackend
-from colab_bridge.runner import release_crashed_runtime
+from colab_bridge.runner import release_crashed_runtime, report_other_runtimes
 
 
 async def test_runtime_left_by_a_crash_is_released_others_left_alone(make_ctrl):
@@ -30,6 +30,18 @@ async def test_stale_record_is_forgotten(make_ctrl):
     fresh = make_ctrl(backend=backend)
     await release_crashed_runtime(fresh)
     assert fresh.runtime.persisted() is None
+
+
+async def test_with_nothing_recorded_other_runtimes_are_only_reported(make_ctrl, caplog):
+    backend = FakeBackend(preinstalled_models=("qwen3:8b",))
+    foreign = make_ctrl(backend=backend)
+    await foreign.start_runtime()
+    foreign.runtime.state_file.unlink()
+    fresh = make_ctrl(backend=backend)
+    with caplog.at_level(logging.WARNING, logger="colab_bridge.runner"):
+        await report_other_runtimes(fresh)
+    assert foreign.runtime.handle.runtime_id in caplog.text
+    assert await backend.list_runtimes() == [foreign.runtime.handle.runtime_id]  # left alone
 
 
 def test_missing_colab_backend_falls_back_to_simulated_gpu(monkeypatch):

@@ -6,7 +6,7 @@ import asyncio
 import itertools
 import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -14,6 +14,7 @@ from ..runtime.state import RuntimeState
 from .base import (
     AcceleratorOption,
     AuthExpired,
+    BackendError,
     Balance,
     CapacityUnavailable,
     GpuMetrics,
@@ -23,7 +24,9 @@ from .base import (
     RuntimeHandle,
     call_progress,
 )
-from .fake_ollama import FakeOllama, FakeOllamaServer
+
+if TYPE_CHECKING:
+    from .fake_ollama import FakeOllamaServer
 
 FAKE_GPUS = {
     "T4": ("Tesla T4", 16.1, 2.0),  # VRAM in decimal GB, as the real backend reports it
@@ -64,6 +67,7 @@ class FakeBackend:
         self.provision_attempts: list[str] = []
         self.drive_cache = drive_cache
         self.saved: list[str] = []
+        self.fail_list = False  # list_runtimes fails, as when offline
 
     async def accelerators(self) -> list[AcceleratorOption]:
         return [AcceleratorOption(a, eligible=a in self.eligible) for a in FAKE_GPUS]
@@ -84,6 +88,8 @@ class FakeBackend:
             on_reserved(runtime_id)
         await asyncio.sleep(self.delay)
         await call_progress(on_progress, RuntimeState.INSTALLING, "Starting Ollama")
+        from .fake_ollama import FakeOllama, FakeOllamaServer  # FastAPI: only when a fake GPU starts
+
         server = FakeOllamaServer(FakeOllama(self.token_delay, list(self.preinstalled)))
         await server.start()
         self._servers[runtime_id] = server
@@ -137,6 +143,8 @@ class FakeBackend:
         await self.release_by_id(handle.runtime_id)
 
     async def list_runtimes(self) -> list[str]:
+        if self.fail_list:
+            raise BackendError("offline (simulated)")
         return list(self._servers)
 
     async def release_by_id(self, runtime_id: str) -> None:

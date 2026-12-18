@@ -134,3 +134,42 @@ def test_switch_still_fires_when_ollama_never_starts(tmp_path):
         api.shutdown()
     assert "AGENT FAILED serve" in out
     assert Recorder.calls and Recorder.calls[0][1] == "/v1beta/runtimes/rt-7?allowMissing=true", out
+
+
+def _run_switch_once(base, heartbeat: dict, age_s: float) -> list[dict]:
+    """One pass of the agent's dead-man's switch over ``heartbeat``, written ``age_s`` ago."""
+    hb_path = base / "heartbeat.json"
+    hb_path.write_text(json.dumps(heartbeat))
+    written = time.time() - age_s
+    os.utime(hb_path, (written, written))
+    start = AGENT.index("def delete_self(hb):")
+    code = AGENT[start:AGENT.index("threading.Thread(target=deadman")]
+    fired: list[dict] = []
+
+    class Stop(Exception):
+        pass
+
+    sleeps = iter([None])
+
+    def sleep(_s):
+        if next(sleeps, "stop") == "stop":
+            raise Stop
+
+    ns = {"BASE": str(base), "json": json, "os": os, "say": lambda *_: None,
+          "time": type("T", (), {"time": staticmethod(time.time), "sleep": staticmethod(sleep)}),
+          "urllib": None}
+    exec(code, ns)  # noqa: S102  (the agent's own code, under test)
+    ns["delete_self"] = fired.append
+    with pytest.raises(Stop):
+        ns["deadman"]()
+    return fired
+
+
+def test_switch_acts_before_the_token_expires_even_if_the_pc_clock_is_off(tmp_path):
+    """The token's life is counted on the VM's clock: a PC two hours fast mustn't push the switch past it."""
+    pc_fast_by = 7200
+    hb = {"deadman_seconds": 7200, "token": "t", "runtime_name": "runtimes/rt-1",
+          "token_expires_at": time.time() + 3600 + pc_fast_by, "token_expires_in": 3600}
+    assert _run_switch_once(tmp_path, hb, age_s=4000)  # 4000 s > 3600 - 120: act while the token works
+    del hb["token_expires_in"]  # what the old heartbeat said: the switch would wait the full two hours
+    assert not _run_switch_once(tmp_path, hb, age_s=4000)

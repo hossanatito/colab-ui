@@ -60,7 +60,7 @@ class ToastFeed:
 def build_ui(ctrl: AppController) -> gr.Blocks:
     ui = SimpleNamespace()
     toasts = ToastFeed(ctrl)
-    page = "setup" if wizard.needs_setup(ctrl) else "chat"
+    page = ui.page = "setup" if wizard.needs_setup(ctrl) else "chat"
     with gr.Blocks(title=APP_TITLE, fill_width=True) as demo:
         ui.demo = demo
         with gr.Row(equal_height=False, elem_id="cb-shell"):
@@ -82,6 +82,8 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
                         wizard.build(ctrl, ui)
         ui.timer = gr.Timer(STATUS_SECONDS)
         ui.toast_cursor = gr.State(None)  # this tab's place in the toast feed
+        # The sign-in this tab's GPU list was made for (set when the page loads, which loads the list).
+        ui.sign_in_seen = gr.State(lambda: ctrl.sign_in_generation)
         ui.nav.change(lambda p: gr.Tabs(selected=p), ui.nav, ui.tabs)
 
         sidebar.wire(ctrl, ui)
@@ -91,23 +93,25 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         wizard.wire(ctrl, ui)
         health_tab.wire(ctrl, ui)
 
-        async def tick(cursor: int | None) -> tuple[Any, ...]:
+        async def tick(cursor: int | None, seen: int | None) -> tuple[Any, ...]:
             notices, cursor = toasts.since(cursor)
             for topic, data in notices:
                 _notify(topic, data)
             speed = gr.update(visible=ctrl.runtime.ready)  # Guide: a speed test needs a loaded model
             start, stop, cancel, accel, load = sidebar.button_states(ctrl)
-            if await ctrl.refresh_sign_in():  # signed in (or out) since the last look, e.g. with gcloud
+            await ctrl.refresh_sign_in()  # signed in (or out) since the last look, e.g. with gcloud
+            if ctrl.sign_in_generation != (seen or 0):  # every open tab reloads its list, not just the first
                 choices, value = await sidebar.accelerator_choices(ctrl)
                 accel = {**accel, **gr.update(choices=choices, value=value)}
-            return _header(ctrl), start, stop, cancel, accel, load, speed, cursor
+            return _header(ctrl), start, stop, cancel, accel, load, speed, cursor, ctrl.sign_in_generation
 
         live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed,
-                ui.toast_cursor]
-        ui.timer.tick(tick, ui.toast_cursor, live, show_progress="hidden")
+                ui.toast_cursor, ui.sign_in_seen]
+        state_in = [ui.toast_cursor, ui.sign_in_seen]
+        ui.timer.tick(tick, state_in, live, show_progress="hidden")
         for btn in (ui.start_btn, ui.stop_btn, ui.cancel_btn):
-            btn.click(tick, ui.toast_cursor, live, show_progress="hidden")
-        demo.load(tick, ui.toast_cursor, live)
+            btn.click(tick, state_in, live, show_progress="hidden")
+        demo.load(tick, state_in, live)
     demo.parts = ui  # type: ignore[attr-defined]  # for tests
     return demo
 
@@ -157,7 +161,7 @@ def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAP
     app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="cb-static")  # bundled fonts
     demo = demo or build_ui(ctrl)
     return gr.mount_gradio_app(app, demo, path="/", theme=make_theme(), css=CSS, head=HEAD, footer_links=[],
-                               ssr_mode=False, show_error=True,
+                               ssr_mode=False, show_error=True, max_file_size="20mb",  # the largest attachment
                                # Chat exports and files sent in chats live in the data folder (%APPDATA% on
                                # Windows), which Gradio otherwise refuses to serve.
                                allowed_paths=[str(data_dir() / "exports"), str(attachments_dir())],

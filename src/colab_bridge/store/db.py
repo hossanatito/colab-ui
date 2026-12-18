@@ -7,12 +7,13 @@ loop, plus the tray thread) can share one connection safely.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -83,12 +84,6 @@ def prefix_hashes(messages: Sequence[dict[str, Any]], start: str = _EMPTY_HASH) 
     return out
 
 
-def conversation_hash(messages: Sequence[dict[str, Any]]) -> str:
-    """Hash of a whole conversation's role/content sequence (the last of :func:`prefix_hashes`)."""
-    hashes = prefix_hashes(messages)
-    return hashes[-1] if hashes else _EMPTY_HASH
-
-
 def tool_summary(names: Sequence[str]) -> str:
     """What a reply that only called tools shows in the history."""
     return f"Called tool{'s' if len(names) > 1 else ''}: {', '.join(names)}" if names else ""
@@ -124,6 +119,8 @@ class HistoryStore:
             self._db.execute("PRAGMA foreign_keys = ON")
             if self.path != ":memory:":
                 self._db.execute("PRAGMA journal_mode = WAL")
+                # Safe with WAL (a crash can't corrupt the file); commits skip the wait for the disk.
+                self._db.execute("PRAGMA synchronous = NORMAL")
             self._migrate()
 
     def close(self) -> None:
@@ -179,12 +176,20 @@ class HistoryStore:
 
     def _tx(self, statements: Sequence[tuple[str, Iterable[Any]]]) -> list[int]:
         """Run writes in one transaction; return each statement's new row id."""
+        with self._transaction():
+            return [int(self._db.execute(sql, tuple(p)).lastrowid or 0) for sql, p in statements]
+
+    @contextlib.contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """One transaction, under the lock; inside another, it joins that one."""
         with self._lock:
+            if self._db.in_transaction:
+                yield
+                return
             self._db.execute("BEGIN")
             try:
-                out = [int(self._db.execute(sql, tuple(p)).lastrowid or 0) for sql, p in statements]
+                yield
                 self._db.execute("COMMIT")
-                return out
             except BaseException:
                 self._db.execute("ROLLBACK")
                 raise
@@ -300,6 +305,13 @@ class HistoryStore:
         ])
         return ids[0]
 
+    def last_context(self, thread_id: int) -> int:
+        """Tokens the chat's latest counted reply used: its prompt plus its answer (0 if none was counted)."""
+        row = self._one("SELECT COALESCE(prompt_tokens, 0) + COALESCE(eval_count, 0) AS n FROM messages "
+                        "WHERE thread_id=? AND role='assistant' AND (prompt_tokens > 0 OR eval_count > 0) "
+                        "ORDER BY id DESC LIMIT 1", (thread_id,))
+        return int(row["n"]) if row else 0
+
     def messages(self, thread_id: int) -> list[Message]:
         rows = self._all("SELECT * FROM messages WHERE thread_id=? ORDER BY id", (thread_id,))
         return [Message(**{k: r[k] for k in r.keys()}) for r in rows]
@@ -322,7 +334,9 @@ class HistoryStore:
         msgs = [m for m in request_messages if m.get("role") in ("system", "user", "assistant", "tool")]
         turns = [m for m in msgs if m.get("role") != "system"]
         points = prefix_hashes(turns)
-        with self._lock:  # find-then-create must not interleave with another turn from the same client
+        # One transaction: find-then-create can't interleave with another turn from the same client, and
+        # the whole turn is written (and committed) at once.
+        with self._transaction():
             thread_id, known = None, 0
             for n in range(len(points), MIN_MATCH_TURNS - 1, -1):
                 thread_id = self.thread_at(source, points[n - 1])
@@ -374,16 +388,6 @@ class HistoryStore:
             "INSERT INTO benchmarks(at, accelerator, gpu_name, model, num_ctx, ttft_ms, tok_per_s, eval_count, source)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
             (at or time.time(), accelerator, gpu_name, model, num_ctx, ttft_ms, tok_per_s, eval_count, source))
-
-    def benchmarks(self, model: str | None = None, accelerator: str | None = None) -> list[dict[str, Any]]:
-        sql, params = "SELECT * FROM benchmarks WHERE 1=1", []
-        if model:
-            sql += " AND model=?"
-            params.append(model)
-        if accelerator:
-            sql += " AND accelerator=?"
-            params.append(accelerator)
-        return [dict(r) for r in self._all(sql + " ORDER BY at DESC", params)]
 
     def best_measured(self) -> dict[tuple[str, str], float]:
         """(model, accelerator) -> median-ish (average) measured tok/s, for the Guide tab."""
