@@ -75,7 +75,8 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                 "files with the clip.", show_label=False, lines=1, max_lines=12, container=False,
                     submit_btn=True, stop_btn=True, autofocus=True, file_count="multiple", sources=["upload"],
                     file_types=attachments.PICKER_TYPES, elem_id="cb-msg")
-            ui.pull_status = gr.Markdown("", elem_classes="cb-status")
+            ui.pull_status = gr.Markdown(views.pull_status_md(ctrl, s.default_model),
+                                         elem_classes=["cb-status", "cb-status-compact"])
         with gr.Column(scale=0, min_width=280, elem_id="cb-side"):
             with gr.Column(elem_classes=["cb-panel", "cb-chats"]):
                 with gr.Row(elem_classes="cb-chats-head"):
@@ -83,7 +84,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                     # Select mode: tick chats to delete several at once, or delete them all.
                     ui.pick_mode = gr.Button("Select", size="sm", scale=0, min_width=0, elem_id="cb-pick-mode")
                 ui.picking = gr.State(False)
-                ui.search = gr.Textbox(placeholder="Search chats", show_label=False, container=False,
+                ui.search = gr.Textbox(placeholder="Search chats (Ctrl+K)", show_label=False, container=False,
                                        elem_id="cb-search")
                 ui.threads = gr.Radio(choices=views.thread_choices(ctrl), show_label=False, container=False,
                                       elem_classes=["cb-list", "cb-threads"], type="value", label="Chats")
@@ -154,7 +155,16 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
     def refresh_threads(search: str = "", selected: int | None = None) -> Any:
         return gr.update(choices=views.thread_choices(ctrl, search or ""), value=selected)
 
-    ui.search.change(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
+    def on_search(q: str, tid: int | None, ids: list[int] | None, picking: bool) -> tuple[Any, Any]:
+        choices = views.thread_choices(ctrl, q or "")
+        threads_upd = gr.update(choices=choices, value=tid)
+        if not picking:
+            return threads_upd, gr.update()
+        keep = {t for _, t in choices}
+        return threads_upd, gr.update(choices=choices, value=[t for t in ids or [] if t in keep])
+
+    ui.search.change(on_search, [ui.search, ui.thread_id, ui.picks, ui.picking], [ui.threads, ui.picks],
+                     show_progress="hidden")
     # the list is built once at start: read it again on every page load and on returning to Chat
     ui.demo.load(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
     ui.tab_chat.select(lambda q, tid: refresh_threads(q, tid), [ui.search, ui.thread_id], ui.threads)
@@ -184,6 +194,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
                          visible=bool(opts))
 
     ui.model.change(think_for, [ui.model, ui.think], ui.think)
+    ui.model.change(lambda m: views.pull_status_md(ctrl, m), ui.model, ui.pull_status, show_progress="hidden")
 
     def delete(tid: int | None, q: str, ok: bool) -> tuple[Any, Any, Any, Any]:
         if tid is None or not ok:  # no chat open, or the user said Cancel
@@ -222,15 +233,6 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         return gr.update(value=[] if every and set(ids or []) >= set(every) else every)
 
     ui.pick_all.click(pick_all, [ui.picks, ui.search], ui.picks)
-
-    def search_picks(q: str, ids: list[int] | None, picking: bool) -> Any:
-        if not picking:
-            return gr.update()
-        shown = chosen(q)
-        keep = {tid for _, tid in shown}
-        return gr.update(choices=shown, value=[t for t in ids or [] if t in keep])
-
-    ui.search.change(search_picks, [ui.search, ui.picks, ui.picking], ui.picks, show_progress="hidden")
 
     def after_delete(gone: set[int] | None, tid: int | None, q: str, num_ctx: Any, n: int) -> tuple[Any, ...]:
         """Leave select mode with the list read again; close the open chat if it was deleted."""
@@ -425,19 +427,28 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         opts = options(model, system, temperature, num_ctx, think)
         shown: list[dict[str, Any]] = [{"role": "assistant", "content": ""}]
         text, new_tid, status = "", None, ""
+        sent = 0.0
         async for ev in stream_summary(ctrl, tid, opts):
             if ev.kind == "status":
                 status = views.safe_md(ev.text)
             elif ev.kind == "content":
                 text += ev.text
-                shown[0]["content"] = views.safe_md(text)
                 status = "Writing the summary..."
             elif ev.kind == "thread":
                 new_tid = ev.thread_id
+                continue
             elif ev.kind == "error":
                 yield keep, tid, keep, f"⚠ {views.safe_md(ev.text)}", keep, keep, keep, summarise_btn(tid, num_ctx)
                 return
+            now = time.monotonic()
+            if ev.kind == "content" and now - sent < STREAM_EVERY_S:
+                continue
+            sent = now
+            if text:
+                shown[0]["content"] = views.safe_md(text)
             yield (shown if text else keep), tid, keep, status, keep, keep, hidden, hidden
+        if text:
+            shown[0]["content"] = views.safe_md(text)
         if new_tid is None:
             return
         yield (views.chat_messages(ctrl, new_tid), new_tid, keep,

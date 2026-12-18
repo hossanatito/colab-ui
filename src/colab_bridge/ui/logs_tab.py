@@ -5,7 +5,7 @@ The only page that shows the local API: the chat page stays about chatting."""
 from __future__ import annotations
 
 import json
-from collections import deque
+import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -20,11 +20,20 @@ if TYPE_CHECKING:
     from ..controller import AppController
 
 
-def tail_log(lines: int = 300) -> str:
+def tail_log(lines: int = 300, max_bytes: int = 262_144) -> str:
+    """Read the last ``lines`` lines of bridge.log without scanning multi-MB files from byte 0."""
     path = logs_dir() / "bridge.log"
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return redact("".join(deque(fh, maxlen=lines)))
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - max_bytes)
+            fh.seek(start)
+            chunk = fh.read().decode("utf-8", errors="replace")
+        all_lines = chunk.splitlines(keepends=True)
+        if start > 0 and all_lines:
+            all_lines = all_lines[1:]  # drop a partial first line when we sought mid-line
+        return redact("".join(all_lines[-lines:]))
     except OSError:
         return "(no log yet)"
 
@@ -63,7 +72,7 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                               if s.require_api_key else None, s.default_model)
             ui.snippet = gr.Code(value=code, language=lang, interactive=False, show_label=False)
     with gr.Column(elem_classes="cb-panel"):
-        with gr.Row(equal_height=True):
+        with gr.Row(equal_height=True, elem_classes="cb-row-head"):
             gr.HTML('<p class="cb-h">Requests</p><p class="cb-sub">The latest 200 calls to the local API and '
                     "from this dashboard.</p>")
             ui.logs_refresh = gr.Button("Refresh", size="sm", scale=0, min_width=100)

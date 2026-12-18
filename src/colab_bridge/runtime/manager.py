@@ -244,6 +244,8 @@ class RuntimeManager:
             if installed is False:  # a model already on the machine isn't copied again
                 restored = False
                 async for msg in self._restore(model):
+                    if msg.get("status"):
+                        self.sm.detail = f"{model} · {msg['status']}"
                     restored = restored or msg.get("status") == "success"
                     yield msg
                 if restored and await self._installed(model):
@@ -261,6 +263,11 @@ class RuntimeManager:
                         msg = json.loads(line)
                         if "error" in msg:
                             raise BackendError(f"Pull failed for {model}: {msg['error']}")
+                        if msg.get("total"):
+                            pct = 100 * msg.get("completed", 0) / msg["total"]
+                            self.sm.detail = f"{model} · {pct:.0f}% of {msg['total'] / 1e9:.1f} GB"
+                        elif msg.get("status"):
+                            self.sm.detail = f"{model} · {msg['status']}"
                         self.bus.publish("pull.progress", model=model, **msg)
                         yield msg
                         if msg.get("status") == "success":

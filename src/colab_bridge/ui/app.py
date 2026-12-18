@@ -84,6 +84,7 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         ui.toast_cursor = gr.State(None)  # this tab's place in the toast feed
         # The sign-in this tab's GPU list was made for (set when the page loads, which loads the list).
         ui.sign_in_seen = gr.State(lambda: ctrl.sign_in_generation)
+        ui.tick_cache = gr.State(None)  # last (header, button_states, ready) sent to this tab
         ui.nav.change(lambda p: gr.Tabs(selected=p), ui.nav, ui.tabs)
 
         sidebar.wire(ctrl, ui)
@@ -93,21 +94,30 @@ def build_ui(ctrl: AppController) -> gr.Blocks:
         wizard.wire(ctrl, ui)
         health_tab.wire(ctrl, ui)
 
-        async def tick(cursor: int | None, seen: int | None) -> tuple[Any, ...]:
+        async def tick(cursor: int | None, seen: int | None, cache: Any, model: str | None) -> tuple[Any, ...]:
             notices, cursor = toasts.since(cursor)
             for topic, data in notices:
                 _notify(topic, data)
-            speed = gr.update(visible=ctrl.runtime.ready)  # Guide: a speed test needs a loaded model
-            start, stop, cancel, accel, load = sidebar.button_states(ctrl)
+            hdr = _header(ctrl)
+            ready = ctrl.runtime.ready
+            btns = sidebar.button_states(ctrl)
+            pull = views.pull_status_md(ctrl, model)
             await ctrl.refresh_sign_in()  # signed in (or out) since the last look, e.g. with gcloud
-            if ctrl.sign_in_generation != (seen or 0):  # every open tab reloads its list, not just the first
+            sign_in_changed = ctrl.sign_in_generation != (seen or 0)
+            prev_hdr, prev_btns, prev_ready, prev_pull = cache if cache is not None else (None, None, None, None)
+            hdr_out = hdr if hdr != prev_hdr else gr.update()
+            btn_outs = [b if prev_btns is None or b != prev_btns[i] else gr.update() for i, b in enumerate(btns)]
+            if sign_in_changed:  # every open tab reloads its list, not just the first
                 choices, value = await sidebar.accelerator_choices(ctrl)
-                accel = {**accel, **gr.update(choices=choices, value=value)}
-            return _header(ctrl), start, stop, cancel, accel, load, speed, cursor, ctrl.sign_in_generation
+                btn_outs[3] = {**btns[3], **gr.update(choices=choices, value=value)}
+            speed_out = gr.update(visible=ready) if ready != prev_ready else gr.update()
+            pull_out = pull if pull != prev_pull else gr.update()
+            return (hdr_out, *btn_outs, speed_out, pull_out, cursor, ctrl.sign_in_generation,
+                    (hdr, btns, ready, pull))
 
         live = [ui.header, ui.start_btn, ui.stop_btn, ui.cancel_btn, ui.accel, ui.load_btn, ui.guide_speed,
-                ui.toast_cursor, ui.sign_in_seen]
-        state_in = [ui.toast_cursor, ui.sign_in_seen]
+                ui.pull_status, ui.toast_cursor, ui.sign_in_seen, ui.tick_cache]
+        state_in = [ui.toast_cursor, ui.sign_in_seen, ui.tick_cache, ui.model]
         ui.timer.tick(tick, state_in, live, show_progress="hidden")
         for btn in (ui.start_btn, ui.stop_btn, ui.cancel_btn):
             btn.click(tick, state_in, live, show_progress="hidden")
