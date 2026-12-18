@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import httpx
+import pytest
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -58,12 +59,9 @@ async def test_closing_before_the_dashboard_is_attached():
     url = await front.open(port=0)
     await front.close()
     async with httpx.AsyncClient(timeout=2) as c:
-        try:
+        # Refused, or on Windows often a timeout (it retries a refused loopback connect for ~2 s).
+        with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
             await c.get(url)
-        except httpx.ConnectError:
-            pass
-        else:
-            raise AssertionError("the port should be closed")
 
 
 def test_starting_page_module_does_not_import_gradio():
