@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import collections
-import contextlib
 import html
 import logging
 import time
@@ -12,7 +10,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import gradio as gr
-import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import PlainTextResponse
@@ -21,9 +18,9 @@ from .. import APP_TITLE
 from ..attachments import attachments_dir
 from ..config import data_dir
 from ..proxy.security import LOOPBACK_NAMES, host_name, normalise_origin
-from ..proxy.server import bind_loopback
 from . import chat_tab, guide_tab, health_tab, logs_tab, sidebar, views, wizard
-from .theme import CSS, HEAD, STATIC_DIR, STATIC_URL, make_theme
+from .server import STATIC_DIR, STATIC_URL, DashboardServer
+from .theme import CSS, HEAD, make_theme
 
 if TYPE_CHECKING:
     from ..controller import AppController
@@ -167,18 +164,17 @@ def create_web_app(ctrl: AppController, demo: gr.Blocks | None = None) -> FastAP
                                favicon_path=str(STATIC_DIR / "favicon.png"))
 
 
-class _EmbeddedServer(uvicorn.Server):
-    def capture_signals(self):  # type: ignore[override]
-        return contextlib.nullcontext()
-
-
 class UIServer:
-    def __init__(self, ctrl: AppController):
+    """The dashboard, served by a ``DashboardServer`` (one that may already show the starting page)."""
+
+    def __init__(self, ctrl: AppController, server: DashboardServer | None = None):
         self.ctrl = ctrl
-        self._server: _EmbeddedServer | None = None
-        self._task: asyncio.Task[None] | None = None
+        self._front = server
         self._demo: gr.Blocks | None = None
-        self.port: int | None = None
+
+    @property
+    def port(self) -> int | None:
+        return self._front.port if self._front is not None else None
 
     @property
     def url(self) -> str:
@@ -198,34 +194,16 @@ class UIServer:
             log.debug("Could not close Gradio streams: %s", exc)
 
     async def start(self, port: int | None = None) -> str:
-        s = self.ctrl.settings
-        sock = bind_loopback(s.ui_host, s.ui_port if port is None else port)
-        self.port = sock.getsockname()[1]
+        if self._front is None:
+            s = self.ctrl.settings
+            self._front = DashboardServer(s.ui_host, s.ui_port)
+            await self._front.open(port)
         self._demo = build_ui(self.ctrl)
-        config = uvicorn.Config(create_web_app(self.ctrl, self._demo), log_level="warning", access_log=False,
-                                timeout_keep_alive=30, lifespan="on", timeout_graceful_shutdown=1,
-                                log_config=None)  # use the app's log file (pythonw has no console)
-        self._server = _EmbeddedServer(config)
-        self._task = asyncio.create_task(self._server.serve(sockets=[sock]), name="ui-server")
-        for _ in range(1000):
-            if self._server.started:
-                break
-            if self._task.done():
-                self._task.result()
-            await asyncio.sleep(0.01)
-        else:
-            raise RuntimeError("dashboard server did not start")
+        await self._front.attach(create_web_app(self.ctrl, self._demo))
         log.info("Dashboard on %s", self.url)
         return self.url
 
     async def stop(self) -> None:
         self._end_gradio_streams()
-        if self._server is not None:
-            # A browser tab keeps one Gradio event stream open; uvicorn cancels it after the grace period
-            # and would log that as an error. We're exiting (the GPU is already released): don't alarm.
-            logging.getLogger("uvicorn.error").setLevel(logging.CRITICAL)
-            self._server.should_exit = True
-        if self._task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-        self._server = self._task = None
+        if self._front is not None:
+            await self._front.close()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,10 @@ from . import views
 
 if TYPE_CHECKING:
     from ..controller import AppController
+
+# An Ollama model name: library ("qwen3:8b"), namespaced ("user/model:tag") or Hugging Face
+# ("hf.co/org/repo:Q4_K_M"). No spaces, no leading punctuation.
+TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}")
 
 
 def _variant_by_key(ctrl: AppController, key: str):
@@ -52,6 +57,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
             ui.guide_load = gr.Button("Load selected model", variant="primary", size="md", scale=0, min_width=200)
             ui.guide_speed = gr.Button("Run speed test", size="md", scale=0, min_width=160, visible=False)
         ui.guide_speed_md = gr.Markdown("", elem_classes="cb-status")
+        # Models outside the table: the chat's picker only lists the catalog, so any other tag goes here.
+        with gr.Row(equal_height=True, elem_classes="cb-other-model"):
+            ui.guide_tag = gr.Textbox(label="Another Ollama model", max_lines=1, scale=3,
+                                      placeholder="Any tag from ollama.com/library, e.g. llama3.2:3b")
+            ui.guide_tag_load = gr.Button("Load this model", size="md", scale=0, min_width=200)
     with gr.Column(elem_classes="cb-panel"):
         with gr.Accordion("Speed on every GPU (tokens/second)", open=False):
             gr.Markdown("Estimates come from each card's memory bandwidth and the model's size; real speed is "
@@ -98,8 +108,20 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
             raise gr.Error("Click a model in the table first.")
         return gr.update(value=tag), gr.update(value=num_ctx), gr.Tabs(selected="chat"), "chat"
 
-    ui.guide_load.click(use_selected, [ui.guide_selected, ui.guide_ctx], [ui.model, ui.num_ctx, ui.tabs, ui.nav]).then(
+    to_chat = [ui.model, ui.num_ctx, ui.tabs, ui.nav]
+    # .success, not .then: with nothing chosen, the error must not go on to load the chat's current model.
+    ui.guide_load.click(use_selected, [ui.guide_selected, ui.guide_ctx], to_chat).success(
         ui.load_model_fn, [ui.model, ui.num_ctx], ui.pull_status)
+
+    def use_tag(tag: str | None, num_ctx: int) -> tuple[Any, Any, Any, str]:
+        tag = (tag or "").strip()
+        if not TAG_RE.fullmatch(tag):
+            raise gr.Error("Enter an Ollama model tag, such as llama3.2:3b or qwen3:8b.")
+        return use_selected(tag, num_ctx)
+
+    for trigger in (ui.guide_tag_load.click, ui.guide_tag.submit):
+        trigger(use_tag, [ui.guide_tag, ui.guide_ctx], to_chat).success(
+            ui.load_model_fn, [ui.model, ui.num_ctx], ui.pull_status)
 
     async def run_speed(model: str):
         """Tests the model loaded on the GPU, not the table's selection (which may not be downloaded)."""

@@ -87,16 +87,15 @@ async def test_a_command_is_stopped_when_the_page_stops_reading():
             os.kill(pid, 0)
 
 
-def test_fixed_choice_dropdowns_cannot_be_typed_into(make_ctrl):
+def test_no_dropdown_can_be_typed_into(make_ctrl):
     with build_ui(make_ctrl()) as demo:
         pass
     dropdowns = {b.label: b for b in demo.blocks.values() if isinstance(b, gr.Dropdown)}
-    assert {"GPU", "Thinking", "Context length", "App", "System prompt preset"} <= set(dropdowns)
+    assert {"Model", "GPU", "Thinking", "Context length", "App", "System prompt preset"} <= set(dropdowns)
     for label, dd in dropdowns.items():
-        if label == "Model":  # search the list or type any Ollama tag
-            assert dd.filterable and dd.allow_custom_value
-        else:
-            assert dd.filterable is False, label
+        assert dd.get_config()["filterable"] is False, label
+    # The model picker still holds a tag outside its list (a pinned chat's model, one from GPUs & Models).
+    assert dropdowns["Model"].get_config()["allow_custom_value"] is True
 
 
 def test_confirmations_use_the_app_dialog_not_the_browser(make_ctrl):

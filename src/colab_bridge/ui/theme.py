@@ -7,12 +7,9 @@ Fonts are bundled in ``static/fonts`` (SIL OFL) so the dashboard makes no outsid
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import gradio as gr
 
-STATIC_DIR = Path(__file__).parent / "static"
-STATIC_URL = "/cb-static"
+from .server import STATIC_URL  # shared with the starting page
 
 # --- tokens (light / dark) ---------------------------------------------------------------
 INK, INK_D = "#1d1a17", "#f2ede7"
@@ -233,8 +230,29 @@ window.cbAsk = (o) => new Promise((resolve) => {
 });
 </script>"""
 
+# Focus rings for keyboard users only: Tab marks the page (cb-kbd) until the next click or touch. Browsers
+# treat every focused text input as :focus-visible, mouse or not, so that can't tell them apart.
+# Dropdowns are read-only, but Gradio still filters the open list by the box's text on any other key, so
+# a stray letter cut the list down to the chosen entry. Only the keys that move through the list get there.
+KBD_SCRIPT = """<script>
+(() => {
+  const html = document.documentElement;
+  const listKeys = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', 'Escape', 'Tab']);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') html.classList.add('cb-kbd');
+    const t = e.target;
+    if (t instanceof HTMLInputElement && t.readOnly && t.getAttribute('role') === 'combobox'
+        && !listKeys.has(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.stopPropagation();
+      if (e.key !== ' ') e.preventDefault();
+    }
+  }, true);
+  document.addEventListener('pointerdown', () => html.classList.remove('cb-kbd'), true);
+})();
+</script>"""
+
 HEAD = (f'<link rel="preload" href="{STATIC_URL}/fonts/figtree-latin.woff2" as="font" type="font/woff2" '
-        'crossorigin>' + ASK_SCRIPT)
+        'crossorigin>' + ASK_SCRIPT + KBD_SCRIPT)
 
 
 def ask_js(args: str, title: str, text: str, ok: str, *, extra: str = "") -> str:
@@ -449,17 +467,30 @@ button:focus-visible, a:focus-visible, [role="tab"]:focus-visible, label:focus-w
 .cb-chip-select .wrap { background: rgba(120,100,80,.08) !important; border-radius: 999px !important;
   padding: 0 8px 0 12px !important; height: 34px; box-shadow: none !important; border: 0 !important; }
 .dark .cb-chip-select .wrap { background: rgba(255,255,255,.06) !important; }
-.cb-chip-select .wrap:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 40%, transparent) !important; }
 #cb-model { width: 300px !important; }
 #cb-think { width: 168px !important; }
 
-/* Dropdowns are pickers, not text boxes: a pointer over the whole box, and no caret or text
-   selection in the fixed-choice ones (filterable=False makes their input read-only). The model
-   picker stays typeable, to search the list or enter any Ollama tag, so it shows the text cursor
-   only once it has focus. */
+/* Dropdowns are pickers, not text boxes. Every one is read-only (filterable=False), so: a pointer
+   over the whole box, no caret, no text selection, and no box drawn round the text inside. */
 .secondary-wrap, .secondary-wrap input, .secondary-wrap + .icon-wrap { cursor: pointer !important; }
-.secondary-wrap input:focus:not([readonly]) { cursor: text !important; }
 .secondary-wrap input[readonly] { caret-color: transparent; user-select: none; -webkit-user-select: none; }
+.secondary-wrap input, .secondary-wrap input:focus, .secondary-wrap input:focus-visible {
+  outline: none !important; box-shadow: none !important; border: 0 !important; background: transparent !important;
+  -webkit-appearance: none; appearance: none; }
+/* A click opens the list, which is sign enough of which box is in use: no copper ring then. Someone
+   moving with the keyboard (cb-kbd, set by KBD_SCRIPT) gets one, as everywhere else. */
+html:not(.cb-kbd) .wrap:has(> .wrap-inner > .secondary-wrap):focus-within {
+  border-color: transparent !important; box-shadow: none !important; }
+.cb-kbd .wrap:has(> .wrap-inner > .secondary-wrap):focus-within {
+  box-shadow: 0 0 0 2px var(--color-accent) !important; }
+/* The option list is position: fixed, placed from the box's spot in the window. A blurred-glass panel
+   (backdrop-filter) becomes the containing block of fixed children, so inside one the list opened far
+   from its box and was cut to a row or two. Panels holding a dropdown go without the blur (their fill
+   is nearly opaque anyway), and the list is capped and scrolls. */
+.cb-panel:has(.secondary-wrap) { -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  background: var(--cb-glass-strong) !important; }
+.options .option-list { max-height: 340px; overflow-y: auto !important; overscroll-behavior: contain;
+  scrollbar-width: thin; }
 /* Gradio outlines every output of a running event in the accent colour. A chat reply writes to the
    chat, the message box, the chat list and the context meter, so four copper frames flashed up while
    a model thought, half of them cut off by scrolling. The reply has its own signs (the Thinking
