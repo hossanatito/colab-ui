@@ -1,6 +1,6 @@
 # GC-Labs — Implementation Plan
 
-**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance (PRs #2–#9, §6–§10): a dashboard redesign and thinking levels, review fixes, new features, Windows polish, read-only pickers and a starting page. The real-Colab check run on Windows passed (December 2026, §11.1). **What's left is in §11:** nothing required; known limits kept on purpose, and four feature ideas · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
+**Status:** All phases done (0, 1, 2A, 2B, 2C, 3, 4 and 5) ([`SPIKE_RESULTS.md`](SPIKE_RESULTS.md) for the spike; 2A follows its decisions: SSH tunnel, one detached agent job on the VM, self-deleting dead-man's switch, warm-up before Ready, retries for dropped connections). Phase 5 done: all 14 acceptance checks pass on Windows with a real Google AI Pro account (results under Phase 5). Not done, by choice: the Google credential stays in gcloud's file rather than Credential Manager, and a runtime left by a crash is released rather than re-attached. After acceptance (PRs #2–#9, §6–§10): a dashboard redesign and thinking levels, review fixes, new features, Windows polish, read-only pickers and a starting page. The real-Colab check run on Windows passed (December 2026, §11.1). **What's left is in §11:** nothing required, only known limits kept on purpose; no further features are planned · **Requirements:** [`docs/PRD_v1.2.md`](PRD_v1.2.md) (v1.1 plus the review decisions below)
 **Repo layout:** the app lives at the root of this repository.
 **Name:** renamed from Colab-Ollama Bridge to **GC-Labs** (window, tray, shortcuts, `gc-labs` command, `%APPDATA%\GC-Labs`, moved from the old folder on first start). Kept on purpose: the Python package `colab_bridge`, the `colab-bridge` command as an alias, the `COLAB_BRIDGE_*` environment variables and the Credential Manager entry, so the API key survives the update.
 
@@ -459,7 +459,9 @@ in light and dark, windows 330–800 px tall).
 
 ## 11. What's left
 
-Nothing required. The real-Colab check run passed; what remains is limits kept on purpose and ideas not built yet.
+Nothing required. The real-Colab check run passed, and the feature set is complete as it stands: the ideas left over from
+the review (a spending view, per-app API keys, scheduled start and stop, shared benchmarks) were dropped by choice. What
+remains is limits kept on purpose.
 
 ### 11.1 Check run on real Colab and Windows: passed
 
@@ -512,14 +514,3 @@ opened from the shortcut, and dropdown lists should open against their box. Repo
 | Tool messages in an imported agent chat are sent to the model as-is when it's continued in the dashboard | Rare; converting them would need each client's tool format |
 | The Model picker lists only catalog models that fit the GPU | Any other tag goes in *Another Ollama model* on GPUs & Models |
 | A branch push without a pull request doesn't run CI | CI runs on PRs and on main; start it from the Actions tab if needed |
-
-### 11.3 Feature ideas not built yet
-
-From the list after the review (ideas 1, 3, 5, 6 and 9 are built):
-
-| Idea | What it would take |
-|---|---|
-| **Spending view:** units per day and per session, and a projected month-end balance | The balance is already read every minute; store the readings and draw them on a new page |
-| **Per-app API keys:** a key per app, each revocable and named in the request log | Several keys in Credential Manager, a key column in the request log, and a list on API & Logs |
-| **Scheduled start and stop:** warm the GPU before the workday, stop it at a set time | A schedule in settings and a timer in the guardians; it must obey the budget rules like any start |
-| **Shared benchmarks:** tokens per second per GPU and model across users | Your own speed-test results already show in the model guide; sharing them needs a server, so it's out of scope for a local app |
