@@ -141,7 +141,7 @@ def wire(ctrl: AppController, ui: SimpleNamespace) -> None:
         """Download ``model`` and load it with the chat's context length (``num_ctx``)."""
         model, num_ctx = (model or "").strip(), _ctx(num_ctx)
         if not model:
-            raise gr.Error("Choose or type a model first.")
+            raise gr.Error("Choose a model first.")
         ctrl.update_settings(default_model=model)
         if not ctrl.runtime.ready:
             if ctrl.runtime.handle is None and not ctrl.runtime.state.is_busy:

@@ -56,6 +56,11 @@ def build(ctrl: AppController, ui: SimpleNamespace) -> None:
                                            choices=views.preset_choices(ctrl, ctrl.gpu_variant()),
                                            value=s.default_model, allow_custom_value=True, interactive=True,
                                            elem_id="cb-model", elem_classes="cb-chip-select", scale=0)
+                    # A picker, not a text box: read-only like the others. It still holds any tag (a chat
+                    # pinned to a model this GPU doesn't list, or one entered on GPUs & Models), which is
+                    # why allow_custom_value stays on. Gradio won't take both in the constructor, but its
+                    # page handles the pair: read-only input, and a value outside the list is kept.
+                    ui.model.filterable = False
                     ui.think = gr.Dropdown(label="Thinking", show_label=False, container=False,
                                            choices=views.think_choices(think_opts), value=think_value,
                                            visible=bool(think_opts), interactive=True, filterable=False, elem_id="cb-think",

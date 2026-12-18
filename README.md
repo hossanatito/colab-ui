@@ -33,7 +33,8 @@ and `install_shortcut.ps1` replaces the old shortcuts. The Python package is sti
      exact package versions this app was tested with into a `.venv` folder next to the script.
      Nothing else on your PC is changed. Allow a minute or two.
    - Later runs start in a few seconds.
-3. Your browser opens the dashboard, and an icon appears in the system tray (near the clock; it may
+3. Your browser opens at once on a *GC-Labs is starting* page that says what the app is doing, and turns
+   into the dashboard by itself when it's ready. An icon appears in the system tray (near the clock; it may
    be hidden under the **^** arrow).
 4. Optional: create shortcuts so you don't need the `.bat` file again. Open PowerShell in the folder and run:
 
@@ -101,8 +102,8 @@ for each step in order:
    *Standard* (L4), *Strong* (A100 40 GB) and *Very strong* (A100 80 GB, G4) to *Maximum* (H100), with
    its cost in units per hour. It takes about 2–4 minutes: the top bar shows
    *Provisioning → Installing Ollama → Pulling Model → Ready*.
-2. Pick a **Model** in the chip above the message box (the list shows only models that fit the GPU; you can
-   also type any Ollama tag). Once the GPU is ready, **Download model** fetches it ahead of your first message;
+2. Pick a **Model** in the chip above the message box (the list shows only models that fit the GPU; for any
+   other Ollama tag, use **Another Ollama model** on the GPUs & Models page). Once the GPU is ready, **Download model** fetches it ahead of your first message;
    the progress shows under the message box.
 3. Chat on the **Chat** page. Next to the model, choose how much it thinks: **Thinking on / off** for models
    such as Qwen3 and DeepSeek-R1, **Low / Medium / High** for GPT-OSS; the choice is hidden for models that

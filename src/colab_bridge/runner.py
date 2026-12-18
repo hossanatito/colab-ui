@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import logging
 import signal
 import webbrowser
-
-import httpx
 
 from .backends.base import BackendError
 from .backends.fake import FakeBackend
@@ -45,20 +44,6 @@ async def release_crashed_runtime(ctrl: AppController) -> None:
                     "it was not started by this app, so it is left alone.", rid)
 
 
-async def wait_healthy(*urls: str, wait_s: float = 15.0) -> bool:
-    """True once every URL answers (the browser shouldn't open onto an error page)."""
-    async with httpx.AsyncClient(timeout=2) as c:
-        for _ in range(int(wait_s / 0.25)):
-            try:
-                codes = [(await c.get(u)).status_code for u in urls]
-                if all(code < 500 for code in codes):
-                    return True
-            except httpx.HTTPError:
-                pass
-            await asyncio.sleep(0.25)
-    return False
-
-
 async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
               open_browser: bool | None = None, tray: bool = True) -> None:
     from .win.lifecycle import start_lifecycle
@@ -66,32 +51,46 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
 
     ctrl = AppController(settings)
     proxy = ProxyServer(ctrl)
-    dashboard = tray_icon = lifecycle = None
+    front = dashboard = tray_icon = lifecycle = ui_module = None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):  # Windows: no add_signal_handler
             loop.add_signal_handler(sig, stop.set)
+
+    def stage(text: str) -> None:
+        if front is not None:
+            front.set_stage(text)
+
     try:
-        await release_crashed_runtime(ctrl)
-        await ctrl.start()
-        url = await proxy.start()
-        ctrl.proxy_url, ctrl.proxy_note = url, proxy.conflict
-        lifecycle = start_lifecycle(loop, PowerPolicy(ctrl), stop.set)
         ui_url = None
         if ui:
-            from .ui.app import UIServer
+            # Something to look at straight away: the dashboard's port answers with a starting page that
+            # turns into the dashboard when it's ready. Gradio takes seconds to import (far longer on a
+            # cold Windows start), so it loads in the background while the app checks Colab.
+            from .ui.server import DashboardServer
 
-            dashboard = UIServer(ctrl)
-            ui_url = await dashboard.start()
-            print(f"Dashboard:  {ui_url}")
+            front = DashboardServer(settings.ui_host, settings.ui_port)
+            ui_url = await front.open()
+            ui_module = asyncio.ensure_future(asyncio.to_thread(importlib.import_module, "colab_bridge.ui.app"))
+            if settings.open_browser_on_start if open_browser is None else open_browser:
+                webbrowser.open(ui_url)
         if tray:
             from .win.tray import start_tray
 
             tray_icon = start_tray(ctrl, loop, dashboard_url=ui_url, on_quit=stop.set)
-        if ui_url and (settings.open_browser_on_start if open_browser is None else open_browser):
-            if await wait_healthy(ui_url, url):
-                webbrowser.open(ui_url)
+        stage("Checking Colab for a GPU left running")
+        await release_crashed_runtime(ctrl)
+        await ctrl.start()
+        stage("Starting the local API")
+        url = await proxy.start()
+        ctrl.proxy_url, ctrl.proxy_note = url, proxy.conflict
+        lifecycle = start_lifecycle(loop, PowerPolicy(ctrl), stop.set)
+        if front is not None and ui_module is not None:
+            stage("Loading the dashboard")
+            dashboard = (await ui_module).UIServer(ctrl, front)
+            await dashboard.start()
+            print(f"Dashboard:  {ui_url}")
         print(f"Local API:  {url}        (OpenAI-compatible: {url}/v1)")
         if settings.require_api_key:
             print(f"API key:    {ctrl.api_key}")
@@ -118,6 +117,10 @@ async def run(settings: Settings, *, ui: bool = True, start_gpu: bool = False,
             lifecycle.stop()
         if dashboard is not None:
             await dashboard.stop()
+        elif front is not None:  # stopped before the dashboard was up
+            await front.close()
+        if ui_module is not None and not ui_module.done():
+            ui_module.add_done_callback(lambda t: t.cancelled() or t.exception())  # an import can't be cancelled
         await proxy.stop()
 
 
